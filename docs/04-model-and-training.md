@@ -64,7 +64,9 @@ with only a handful is flagged as thin.
 
 Maps are long (tens of thousands of ticks), so [`TaikoDataset`](../src/TaikoMapper.Ml/Data/TaikoDataset.cs)
 slices them into fixed-length **windows** (with a stride, so windows overlap) — the units the model
-trains on.
+trains on. Only the tokens are kept in memory: each window's features are read from its map's
+`features.npy` when a batch needs them, so a corpus of thousands of maps (tens of GB of features) trains
+in ordinary RAM.
 
 [`StyleTrainer`](../src/TaikoMapper.Ml/Model/StyleTrainer.cs) trains with standard ingredients:
 

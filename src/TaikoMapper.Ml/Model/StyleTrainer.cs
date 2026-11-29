@@ -95,7 +95,7 @@ public sealed class StyleTrainer
         for (var i = 0; i < n; i++)
         {
             var win = dataset.Windows[order[b + i]];
-            Array.Copy(win.Features, 0, featBuf, i * w * f, w * f);
+            win.ReadFeatures(featBuf, i * w * f);
             for (var t = 0; t < w; t++)
             {
                 tokBuf[i * w + t] = win.Tokens[t];

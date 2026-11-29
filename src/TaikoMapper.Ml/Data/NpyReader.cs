@@ -31,6 +31,24 @@ public static class NpyReader
         return (data, shape[0], shape[1]);
     }
 
+    /// <summary>Reads only the header of a 2-D <c>&lt;f4</c> matrix: its shape and where its data starts in the file.</summary>
+    public static (int rows, int cols, int dataOffset) ReadFloat32MatrixShape(string path)
+    {
+        using var file = File.OpenRead(path);
+        var prefix = new byte[10];
+        file.ReadExactly(prefix);
+        var bytes = new byte[10 + (prefix[8] | (prefix[9] << 8))];
+        prefix.CopyTo(bytes, 0);
+        file.ReadExactly(bytes, 10, bytes.Length - 10);
+
+        var (descr, shape, offset) = ReadHeader(bytes);
+        if (descr != "<f4")
+            throw new InvalidDataException($"Expected <f4, got {descr} in {path}.");
+        if (shape.Length != 2)
+            throw new InvalidDataException($"Expected a 2-D matrix, got rank {shape.Length} in {path}.");
+        return (shape[0], shape[1], offset);
+    }
+
     private static (string descr, int[] shape, int dataOffset) ReadHeader(byte[] bytes)
     {
         if (bytes.Length < 10 || bytes[0] != 0x93)

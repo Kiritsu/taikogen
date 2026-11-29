@@ -1,0 +1,144 @@
+@using System.Diagnostics
+@using System.Numerics
+@using System.Runtime.InteropServices
+@using System.Runtime.Intrinsics
+@using System.Text
+@using TaikoMapper.Ml.Runtime
+@using TaikoMapper.Ml.Runtime.Weights
+
+<h1>Taiko model runtime — WebAssembly</h1>
+<pre id="result">@_log</pre>
+
+@code {
+    // The trained model's dimensions, and a 3-minute song at 180 BPM on the 48-ticks-per-beat grid.
+    private const int Features = 15;
+    private const int Authors = 55;
+    private const int DModel = 128;
+    private const int DHidden = 128;
+    private const int SongTicks = 25_920;
+
+    private readonly StringBuilder _log = new();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+
+        await Log($"{RuntimeInformation.ProcessArchitecture}, Vector<float>: {Vector<float>.Count} floats, accelerated {Vector.IsHardwareAccelerated}; Vector128 accelerated {Vector128.IsHardwareAccelerated}");
+
+        // 1. The hot kernel alone: the GRU's hidden matrix [384 × 128] times the state, three ways.
+        var rng = new Random(1);
+        var matrix = Uniform(rng, 3 * DHidden * DHidden, 0.09f);
+        var vector = Uniform(rng, DHidden, 1f);
+        var output = new float[3 * DHidden];
+        foreach (var kind in new[] { "Vector<float>", "Vector128", "scalar ×4" })
+        {
+            MatVec(kind, matrix, vector, output, repeats: 50); // warm-up: lets the jiterpreter trace the loop
+            var clock = Stopwatch.StartNew();
+            const int repeats = 400;
+            MatVec(kind, matrix, vector, output, repeats);
+            var usPerCall = clock.Elapsed.TotalMilliseconds * 1000 / repeats;
+            var mflops = 2.0 * matrix.Length / usPerCall;
+            await Log($"matvec 384×128  {kind,-14} {usPerCall,8:F1} µs/call  ({mflops:F0} MFLOP/s)");
+        }
+
+        // 2. The real runtime (uses Vector<float>), on a short sequence, then extrapolated to a song.
+        var runtime = new StyleModelRuntime(RandomWeights(rng));
+        var decoder = runtime.CreateDecoder(runtime.StyleVector(0));
+        var rows = new float[2_000][];
+        for (var t = 0; t < rows.Length; t++)
+            rows[t] = Uniform(rng, Features, 1f);
+
+        decoder.Decode(rows[..200], 0.8, 1);
+        var decodeClock = Stopwatch.StartNew();
+        decoder.Decode(rows, 0.8, 1);
+        var usPerTick = decodeClock.Elapsed.TotalMilliseconds * 1000 / rows.Length;
+        await Log($"decoder (runtime as shipped) {usPerTick,8:F1} µs/tick → {usPerTick * SongTicks / 1e6,6:F1} s per pass, {usPerTick * SongTicks * 6 / 1e6,6:F1} s per difficulty (6 passes)");
+        await Log("done");
+    }
+
+    private async Task Log(string line)
+    {
+        _log.AppendLine(line);
+        Console.WriteLine(line);
+        StateHasChanged();
+        await Task.Delay(1); // let the page repaint between (blocking) stages
+    }
+
+    private static void MatVec(string kind, float[] matrix, float[] vector, float[] output, int repeats)
+    {
+        var cols = vector.Length;
+        for (var r = 0; r < repeats; r++)
+        {
+            for (var i = 0; i < output.Length; i++)
+            {
+                var row = matrix.AsSpan(i * cols, cols);
+                output[i] = kind switch
+                {
+                    "Vector<float>" => DotVector(row, vector),
+                    "Vector128" => DotVector128(row, vector),
+                    _ => DotScalar(row, vector),
+                };
+            }
+        }
+    }
+
+    private static float DotVector(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
+    {
+        var va = MemoryMarshal.Cast<float, Vector<float>>(a);
+        var vb = MemoryMarshal.Cast<float, Vector<float>>(b);
+        var acc0 = Vector<float>.Zero;
+        var acc1 = Vector<float>.Zero;
+        var k = 0;
+        for (; k + 1 < va.Length; k += 2)
+        {
+            acc0 += va[k] * vb[k];
+            acc1 += va[k + 1] * vb[k + 1];
+        }
+        return Vector.Sum(acc0 + acc1);
+    }
+
+    private static float DotVector128(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
+    {
+        ref var ra = ref MemoryMarshal.GetReference(a);
+        ref var rb = ref MemoryMarshal.GetReference(b);
+        var acc0 = Vector128<float>.Zero;
+        var acc1 = Vector128<float>.Zero;
+        var i = 0;
+        for (; i + 8 <= a.Length; i += 8)
+        {
+            acc0 += Vector128.LoadUnsafe(ref ra, (nuint)i) * Vector128.LoadUnsafe(ref rb, (nuint)i);
+            acc1 += Vector128.LoadUnsafe(ref ra, (nuint)(i + 4)) * Vector128.LoadUnsafe(ref rb, (nuint)(i + 4));
+        }
+        return Vector128.Sum(acc0 + acc1);
+    }
+
+    private static float DotScalar(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
+    {
+        float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+        for (var i = 0; i + 3 < a.Length; i += 4)
+        {
+            s0 += a[i] * b[i];
+            s1 += a[i + 1] * b[i + 1];
+            s2 += a[i + 2] * b[i + 2];
+            s3 += a[i + 3] * b[i + 3];
+        }
+        return s0 + s1 + s2 + s3;
+    }
+
+    private static float[] Uniform(Random rng, int length, float scale)
+    {
+        var values = new float[length];
+        for (var i = 0; i < length; i++)
+            values[i] = (rng.NextSingle() * 2f - 1f) * scale;
+        return values;
+    }
+
+    private static StyleModelWeights RandomWeights(Random rng) => new(
+        Features, DModel, DHidden, Authors,
+        Uniform(rng, DModel * Features, 0.25f), Uniform(rng, DModel, 0.25f),
+        Uniform(rng, Authors * DModel, 1f), Uniform(rng, (StyleModelWeights.Vocab + 1) * DModel, 1f),
+        Uniform(rng, 3 * DHidden * DModel, 0.09f), Uniform(rng, 3 * DHidden * DHidden, 0.09f),
+        Uniform(rng, 3 * DHidden, 0.09f), Uniform(rng, 3 * DHidden, 0.09f),
+        Uniform(rng, StyleModelWeights.Vocab * DHidden, 0.09f), Uniform(rng, StyleModelWeights.Vocab, 0.09f));
+}

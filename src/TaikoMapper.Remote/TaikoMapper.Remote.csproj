@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    What the website, its page and the agent (the helper app that generates on a user's PC) say to each other:
+    hub paths and method names, and the messages. Depends on NOTHING, so the site never pulls in the mapper.
+  -->
+
+</Project>

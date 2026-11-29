@@ -2,6 +2,7 @@ using osu.Game.Audio;
 using osu.Game.Beatmaps;
 using osu.Game.Beatmaps.ControlPoints;
 using osu.Game.Beatmaps.Timing;
+using osu.Game.Models;
 using osu.Game.Rulesets.Taiko;
 using osu.Game.Rulesets.Taiko.Objects;
 using TaikoMapper.Domain.Chart;
@@ -21,9 +22,17 @@ namespace TaikoMapper.Beatmap.Conversion;
 /// </remarks>
 public static class TaikoBeatmapBuilder
 {
-    public static OsuBeatmap Build(TaikoChart chart, string? title = null, string? audioFilename = null, string? version = null)
+    public static OsuBeatmap Build(TaikoChart chart, string? title = null, string? audioFilename = null, string? version = null) =>
+        Build(chart, new MapsetMetadata(title ?? "Generated", "TaikoMapper", "TaikoMapper"), audioFilename, version);
+
+    /// <param name="chart">The notes and timing.</param>
+    /// <param name="metadata">Song and mapset metadata (title, artist, creator…).</param>
+    /// <param name="audioFilename">The audio file's name inside the mapset (the .osu's <c>AudioFilename</c>).</param>
+    /// <param name="version">The difficulty name.</param>
+    public static OsuBeatmap Build(TaikoChart chart, MapsetMetadata metadata, string? audioFilename, string? version)
     {
         ArgumentNullException.ThrowIfNull(chart);
+        ArgumentNullException.ThrowIfNull(metadata);
 
         var beatmap = new OsuBeatmap
         {
@@ -34,8 +43,11 @@ public static class TaikoBeatmapBuilder
                 DifficultyName = version ?? "Auto",
                 Metadata = new BeatmapMetadata
                 {
-                    Title = title ?? "Generated",
-                    Artist = "TaikoMapper",
+                    Title = metadata.Title,
+                    Artist = metadata.Artist,
+                    Author = new RealmUser { Username = metadata.Creator },
+                    Source = metadata.Source,
+                    Tags = metadata.Tags,
                 },
             },
         };

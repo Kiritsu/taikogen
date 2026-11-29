@@ -1,0 +1,63 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The helper that runs on a person's PC: pairs with the website once, then stays connected, takes the songs sent
+    from the site, generates the mapset with the plain-C# model and sends progress and the .osz back.
+
+    For friends, publish one self-contained file for the website to hand out (from {data}/downloads), with the site's
+    address built in:
+      dotnet publish src/TaikoMapper.Agent -c Release -r win-x64 -p:TorchBackend=none -p:AgentServer=https://the.site
+  -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>taikomapper-agent</AssemblyName>
+    <RootNamespace>TaikoMapper.Agent</RootNamespace>
+    <Version>0.2.0</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TaikoMapper.Ml\TaikoMapper.Ml.csproj" />
+    <ProjectReference Include="..\TaikoMapper.Remote\TaikoMapper.Remote.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" />
+  </ItemGroup>
+
+  <!-- The website this build talks to by default (-p:AgentServer=…): friends then only enter a pairing code. -->
+  <ItemGroup Condition="'$(AgentServer)' != ''">
+    <AssemblyMetadata Include="TaikoMapper.DefaultServer" Value="$(AgentServer)" />
+  </ItemGroup>
+
+  <!-- Published for a platform (-r win-x64): one self-contained, compressed file. -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+
+  <!--
+    Files the agent never loads, left out of the published file: osu!'s game content (skins, samples…) and its
+    graphics, video, audio and database libraries — the agent only reads, rates and writes beatmaps — and libtorch's
+    bridge (generation runs the model in plain C#). Checked by generating with them removed.
+  -->
+  <PropertyGroup>
+    <AgentUnusedFiles>;osu.Game.Resources.dll;libSkiaSharp.dll;libveldrid-spirv.dll;avcodec-58.dll;avutil-56.dll;avformat-58.dll;swscale-5.dll;swresample-3.dll;SDL2.dll;SDL3.dll;bass.dll;bass_fx.dll;bassmix.dll;basswasapi.dll;stbi.dll;e_sqlite3.dll;LibTorchSharp.dll;</AgentUnusedFiles>
+  </PropertyGroup>
+  <Target Name="DropUnusedFiles" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="$(AgentUnusedFiles.Contains(';%(Filename)%(Extension);'))" />
+      <!-- Debug symbols and link libraries of the referenced projects and packages: the .exe is all a PC needs. -->
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.pdb' or '%(Extension)' == '.lib'" />
+    </ItemGroup>
+  </Target>
+
+  <!-- libtorch (hundreds of MB) is for training: a published agent must be built without it. -->
+  <Target Name="RequireNoLibtorch" BeforeTargets="PrepareForPublish" Condition="'$(RuntimeIdentifier)' != '' and '$(TorchBackend)' != 'none'">
+    <Error Text="Publish the agent with -p:TorchBackend=none: it runs the model in plain C# and must not ship libtorch." />
+  </Target>
+
+</Project>

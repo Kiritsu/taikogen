@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Runs a trained style model WITHOUT TorchSharp: reads the weights TorchSharp saved (model.dat) and does
+    the forward pass in plain C#. Depends on NOTHING, so the same code runs natively, in WebAssembly and in
+    a small helper app — no native libtorch to ship.
+  -->
+
+  <PropertyGroup>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+</Project>

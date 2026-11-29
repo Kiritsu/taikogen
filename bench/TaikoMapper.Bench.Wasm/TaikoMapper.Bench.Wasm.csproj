@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly">
+
+  <!--
+    Spike: times the plain-C# model runtime (TaikoMapper.Ml.Runtime) inside the browser, in WebAssembly.
+    Not part of the solution.
+    Measure a PUBLISHED build served as static files: `dotnet publish -c Release -o <dir>`, then serve
+    <dir>/wwwroot. `dotnet run` uses the dev server, which runs with debugging on — that disables the
+    jiterpreter and makes the numbers ~20× slower than real.
+    Without the wasm-tools workload the app runs interpreted (with the jiterpreter); ahead-of-time
+    compilation (RunAOTCompilation=true) needs `dotnet workload install wasm-tools`.
+    Measured 2026-11-28 (published, interpreted): 120 µs/tick, 3.1 s per decode pass of a 3-minute song.
+  -->
+
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.8" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="10.0.8" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\TaikoMapper.Ml.Runtime\TaikoMapper.Ml.Runtime.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,25 @@
+@page "/login"
+@model LoginModel
+@{
+    ViewData["Title"] = "Sign in · TaikoMapper";
+}
+
+<section class="card narrow">
+    <h1>Sign in</h1>
+    @if (!Model.Configured)
+    {
+        <p class="error">This site has no password yet. Set <code>Access__PasswordHash</code> in the site's settings.</p>
+    }
+    else
+    {
+        <form method="post">
+            <input type="hidden" asp-for="ReturnUrl" />
+            <label>Password <input type="password" asp-for="Password" autocomplete="current-password" autofocus required /></label>
+            <button type="submit">Sign in</button>
+            @if (Model.Error is not null)
+            {
+                <p class="error" role="alert">@Model.Error</p>
+            }
+        </form>
+    }
+</section>

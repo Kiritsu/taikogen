@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!--
+    The website: the page where friends drop a song and pick difficulties, and the hub that relays each job to the
+    person's own PC (the agent) and its progress back. It never runs the model, so it depends only on the protocol.
+  -->
+
+  <ItemGroup>
+    <ProjectReference Include="..\TaikoMapper.Remote\TaikoMapper.Remote.csproj" />
+  </ItemGroup>
+
+</Project>

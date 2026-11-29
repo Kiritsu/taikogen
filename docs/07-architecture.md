@@ -7,6 +7,7 @@ Domain  ◀── Audio
    ▲    ◀── Beatmap
    │          ▲
    └── Ml ────┘──◀── Audio
+        │ ──▶ Ml.Runtime  (depends on nothing)
         ▲
        Cli ──▶ Domain, Audio, Beatmap, Ml
 ```
@@ -16,9 +17,16 @@ Domain  ◀── Audio
 - **`TaikoMapper.Audio`** — decode + analysis: onsets, tempo, automatic timing, peak-picking,
   quantization, the rhythm grid ([docs/02](02-audio-analysis.md)).
 - **`TaikoMapper.Beatmap`** — the osu! library wrapper: load/save `.osu`, build a beatmap from a chart,
-  extract a chart from a beatmap, and run the official difficulty calculator.
+  extract a chart from a beatmap, run the official difficulty calculator, and package a mapset as `.osz`.
 - **`TaikoMapper.Ml`** — the mapper: tokenizer, features, model, corpus building, training, inference
-  ([docs/03](03-representation.md)–[05](05-generation.md)). Depends on Domain, Beatmap, and Audio.
+  ([docs/03](03-representation.md)–[05](05-generation.md)). Depends on Domain, Beatmap, Audio and
+  Ml.Runtime.
+- **`TaikoMapper.Ml.Runtime`** — runs a trained model in plain C#: reads the `model.dat` TorchSharp wrote
+  and does the forward pass itself. Depends on nothing, so generation needs no ML library and the same
+  code runs in WebAssembly.
+- **`TaikoMapper.Remote`**, **`TaikoMapper.Web`**, **`TaikoMapper.Agent`** — the website, which relays jobs to a
+  person's own PC, the agent that generates there, and the protocol between them ([docs/08](08-website.md)). The site
+  depends only on the protocol; the agent composes the mapper like the CLI.
 - **`TaikoMapper.Cli`** — the console host that composes everything ([docs/06](06-cli.md)).
 
 The dependency direction is strict: the model project never reaches "sideways," and `Domain` stays

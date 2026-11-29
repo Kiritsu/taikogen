@@ -26,6 +26,8 @@ Read in order:
 6. **[Command line](06-cli.md)** — every command and flag.
 7. **[Architecture](07-architecture.md)** — the projects, their dependencies, and the cross-cutting
    design principles (determinism, official difficulty, inspectability).
+8. **[The website and the agent](08-website.md)** — making mapsets from a web page, generated on each person's own
+   PC: pairing, the job relay, live progress.
 
 A **[glossary](glossary.md)** collects the recurring terms.
 

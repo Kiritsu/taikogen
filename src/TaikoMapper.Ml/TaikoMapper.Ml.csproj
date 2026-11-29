@@ -9,6 +9,8 @@
     <ProjectReference Include="..\TaikoMapper.Domain\TaikoMapper.Domain.csproj" />
     <ProjectReference Include="..\TaikoMapper.Beatmap\TaikoMapper.Beatmap.csproj" />
     <ProjectReference Include="..\TaikoMapper.Audio\TaikoMapper.Audio.csproj" />
+    <!-- Generation runs the trained model in plain C# (no TorchSharp); training still uses TorchSharp. -->
+    <ProjectReference Include="..\TaikoMapper.Ml.Runtime\TaikoMapper.Ml.Runtime.csproj" />
   </ItemGroup>
 
   <!--

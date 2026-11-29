@@ -81,41 +81,46 @@ Train the author-style model on a built dataset (TorchSharp). Writes `model.dat`
 
 ### Devices
 
-Both `train` and `generate` take `--device auto|cpu|cuda`. `auto` uses a GPU when one is available,
-else CPU. Using a GPU is a **build‑time** choice of native backend (the default build is CPU‑only):
+`train` takes `--device auto|cpu|cuda`. `auto` uses a GPU when one is available, else CPU. Using a GPU
+is a **build‑time** choice of native backend (the default build is CPU‑only):
 
 - **NVIDIA (CUDA)** — build with `-p:TorchBackend=cuda`. Override the CUDA package to match your toolkit
-  if needed: `-p:TorchCudaPackage=libtorch-cuda-<ver>-<os>-x64 -p:TorchCudaVersion=<ver>`. Accelerates
-  training and generation.
+  if needed: `-p:TorchCudaPackage=libtorch-cuda-<ver>-<os>-x64 -p:TorchCudaVersion=<ver>`.
 - **AMD on Linux (ROCm)** — build with `-p:TorchBackend=none` and provide a ROCm‑built libtorch on the
   native library path. ROCm presents as the CUDA device type, so use `--device cuda`.
 - **AMD/Intel on Windows** — no GPU path: TorchSharp ships no ROCm/DirectML backend, and the only
   Windows option (DirectML via ONNX Runtime) would need the model exported to ONNX — which neither
   TorchSharp (no exporter) nor ONNX Runtime's .NET API (runtime‑only, no graph builder) can produce.
-  Generation runs on CPU, which is fast for a one‑shot map anyway.
 
-A GPU's math isn't bit‑identical to the CPU's, so a GPU‑generated map can differ *slightly* from the
-CPU one at the same seed.
+`generate` needs no device: it runs the model in plain C# on the CPU
+([`TaikoMapper.Ml.Runtime`](../src/TaikoMapper.Ml.Runtime)), about 17× faster than TorchSharp did for this
+one‑tick‑at‑a‑time decoding — a GPU wouldn't speed it up.
 
-### `generate <audio> --model <model.dat> --difficulty <stars> [options]`
+### `generate <audio> --model <model.dat> --difficulty <list> [options]`
 
-Generate a map from audio with a trained model. Targets the requested difficulty (by searching the
-model's conditioning against the official star rating) and applies the playability guards.
+Generate a **mapset** from audio with a trained model: one difficulty per entry of `--difficulty`, all
+in one `.osz`. The audio is analysed once, so every difficulty shares the same timing. Each difficulty
+is searched until its official star rating matches its target, and the playability guards apply.
 
 | Option | Effect |
 |--------|--------|
 | `--model <model.dat>` | **required** — the trained model |
-| `--difficulty <stars>` | **required** — target star rating |
+| `--difficulty <list>` | **required** — one target (`5.2`) or a comma‑separated list; each entry is a target or `name=target` (`"Futsuu=2.5,Oni=4.8,6"`). Unnamed entries get the usual taiko name for their stars (Kantan < 2, Futsuu < 2.7, Muzukashii < 4, Oni < 5.3, Inner Oni < 6.5, then Ura Oni) |
+| `--title` / `--artist` | song metadata (default: the audio file's name / "Unknown Artist") |
+| `--creator` | the mapset's creator name (default "TaikoMapper") |
+| `--source` / `--tags` | optional metadata |
 | `--author <name>` | generate in this mapper's style; **omit for a generic style** (the average of all authors) |
 | `--temp <t>` | sampling temperature (default 0.8) — lower is cleaner, higher is more varied |
-| `--seed <n>` | RNG seed (generation is deterministic given the seed) |
-| `--out <path>` | output path; `.osz` (default, imports into osu!lazer) or `.osu` for a bare map |
+| `--seed <n>` | RNG seed (generation is deterministic given the seed; every difficulty uses it) |
+| `--out <path>` | output path; `.osz` (default, imports into osu!lazer) or `.osu` for a bare map (one difficulty only) |
 | `--bpm <v>` / `--offset <ms>` | override automatic timing |
-| `--device <d>` | `auto` (default) / `cpu` / `cuda` — see [Devices](#devices) |
+
+The `.osz` holds the audio (as `audio.<ext>`) and one `Artist - Title (Creator) [Difficulty].osu` per
+difficulty. Progress is printed as it goes (one line per search attempt).
 
 Example:
 
 ```pwsh
-dotnet run --project src/TaikoMapper.Cli -- generate song.mp3 --model model.dat --author grumd --difficulty 6 --out map.osz
-dotnet run --project src/TaikoMapper.Cli -- generate song.mp3 --model model.dat --difficulty 5             # generic style
+dotnet run --project src/TaikoMapper.Cli -- generate song.mp3 --model model.dat --difficulty "Futsuu=2.5,Oni=4.8,6.5" --title "Song" --artist "Band" --creator "Me"
+dotnet run --project src/TaikoMapper.Cli -- generate song.mp3 --model model.dat --author grumd --difficulty 6 --out map.osz   # one difficulty, grumd's style
 ```

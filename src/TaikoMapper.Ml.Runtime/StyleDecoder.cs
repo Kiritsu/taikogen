@@ -1,0 +1,151 @@
+namespace TaikoMapper.Ml.Runtime;
+
+/// <summary>
+/// Decodes one sequence in a fixed style: holds the GRU state and its scratch buffers, so a tick allocates
+/// nothing. Not thread-safe — use one per thread (they are cheap: create them with
+/// <see cref="StyleModelRuntime.CreateDecoder"/>).
+/// </summary>
+public sealed class StyleDecoder
+{
+    private readonly StyleModelRuntime _runtime;
+    private readonly int _hidden;
+    private readonly float[] _tokenGates;  // [Vocab + 1, 3H]: W_ih·(b_f + style + tokenEmb[token]) + b_ih
+    private readonly float[] _state;       // [H]
+    private readonly float[] _inputGates;  // [3H]
+    private readonly float[] _hiddenGates; // [3H]
+
+    internal StyleDecoder(StyleModelRuntime runtime, ReadOnlySpan<float> style)
+    {
+        var w = runtime.Weights;
+        if (style.Length != w.DModel)
+            throw new ArgumentException($"The style vector has {style.Length} values, expected {w.DModel}.", nameof(style));
+
+        _runtime = runtime;
+        _hidden = w.DHidden;
+        var gates = 3 * _hidden;
+        _state = new float[_hidden];
+        _inputGates = new float[gates];
+        _hiddenGates = new float[gates];
+        _tokenGates = new float[(StyleModelRuntime.Vocab + 1) * gates];
+
+        // Everything the GRU's input side sees except the features is fixed per previous token.
+        var d = w.DModel;
+        var constant = new double[d];
+        for (var token = 0; token <= StyleModelRuntime.Vocab; token++)
+        {
+            var embedding = w.TokenEmbedding.AsSpan(token * d, d);
+            for (var k = 0; k < d; k++)
+                constant[k] = (double)w.FeatureProjectionBias[k] + style[k] + embedding[k];
+
+            var row = _tokenGates.AsSpan(token * gates, gates);
+            for (var i = 0; i < gates; i++)
+            {
+                var sum = (double)w.GruInputBias[i];
+                var weights = w.GruInput.AsSpan(i * d, d);
+                for (var k = 0; k < d; k++)
+                    sum += weights[k] * constant[k];
+                row[i] = (float)sum;
+            }
+        }
+    }
+
+    /// <summary>The GRU hidden state ([DHidden]) after the last <see cref="Step"/>.</summary>
+    public ReadOnlySpan<float> State => _state;
+
+    /// <summary>Back to the start of a sequence (zero hidden state).</summary>
+    public void Reset() => Array.Clear(_state);
+
+    /// <summary>
+    /// Advances one tick: feeds this tick's <paramref name="features"/> and the token emitted on the tick
+    /// before (<see cref="StyleModelRuntime.Bos"/> at the first tick), and writes this tick's token
+    /// <paramref name="logits"/> ([Vocab]).
+    /// </summary>
+    public void Step(ReadOnlySpan<float> features, int previousToken, Span<float> logits)
+    {
+        var w = _runtime.Weights;
+        if (features.Length != w.FeatureCount)
+            throw new ArgumentException($"Expected {w.FeatureCount} features, got {features.Length}.", nameof(features));
+        ArgumentOutOfRangeException.ThrowIfNegative(previousToken);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(previousToken, StyleModelRuntime.Bos);
+        if (logits.Length != StyleModelRuntime.Vocab)
+            throw new ArgumentException($"Expected room for {StyleModelRuntime.Vocab} logits.", nameof(logits));
+
+        var h = _hidden;
+        var gates = 3 * h;
+
+        VectorMath.MatVec(_runtime.FeatureGates, features, _inputGates);
+        var tokenGates = _tokenGates.AsSpan(previousToken * gates, gates);
+        for (var i = 0; i < gates; i++)
+            _inputGates[i] += tokenGates[i];
+
+        VectorMath.MatVec(w.GruHidden, _state, _hiddenGates);
+        for (var i = 0; i < gates; i++)
+            _hiddenGates[i] += w.GruHiddenBias[i];
+
+        // PyTorch GRU, gate blocks ordered reset | update | new:
+        //   r = σ(i_r + h_r), z = σ(i_z + h_z), n = tanh(i_n + r·h_n), h' = (1 − z)·n + z·h
+        for (var i = 0; i < h; i++)
+        {
+            var r = VectorMath.Sigmoid(_inputGates[i] + _hiddenGates[i]);
+            var z = VectorMath.Sigmoid(_inputGates[h + i] + _hiddenGates[h + i]);
+            var n = MathF.Tanh(_inputGates[2 * h + i] + r * _hiddenGates[2 * h + i]);
+            _state[i] = (1f - z) * n + z * _state[i];
+        }
+
+        VectorMath.MatVec(w.Head, _state, logits);
+        for (var v = 0; v < logits.Length; v++)
+            logits[v] += w.HeadBias[v];
+    }
+
+    /// <summary>
+    /// Decodes a whole sequence from the start state, feeding each sampled token back in: temperature
+    /// sampling with a <see cref="Random"/> seeded by <paramref name="seed"/> — the same procedure, and the
+    /// same random draws, as the TorchSharp generator. Returns token ids (0 = none … 4 = large kat).
+    /// </summary>
+    public int[] Decode(IReadOnlyList<float[]> features, double temperature, int seed)
+    {
+        ArgumentNullException.ThrowIfNull(features);
+        Reset();
+
+        var rng = new Random(seed);
+        var temp = (float)Math.Max(temperature, 1e-3);
+        Span<float> logits = stackalloc float[StyleModelRuntime.Vocab];
+        Span<float> probs = stackalloc float[StyleModelRuntime.Vocab];
+
+        var tokens = new int[features.Count];
+        var previous = StyleModelRuntime.Bos;
+        for (var t = 0; t < tokens.Length; t++)
+        {
+            Step(features[t], previous, logits);
+            Softmax(logits, temp, probs);
+            previous = tokens[t] = Sample(probs, rng);
+        }
+        return tokens;
+    }
+
+    private static void Softmax(ReadOnlySpan<float> logits, float temperature, Span<float> probs)
+    {
+        var max = float.NegativeInfinity;
+        for (var i = 0; i < logits.Length; i++)
+            max = MathF.Max(max, logits[i] / temperature);
+
+        var sum = 0f;
+        for (var i = 0; i < logits.Length; i++)
+            sum += probs[i] = MathF.Exp(logits[i] / temperature - max);
+        for (var i = 0; i < probs.Length; i++)
+            probs[i] /= sum;
+    }
+
+    private static int Sample(ReadOnlySpan<float> probs, Random rng)
+    {
+        var r = rng.NextDouble();
+        var acc = 0.0;
+        for (var i = 0; i < probs.Length; i++)
+        {
+            acc += probs[i];
+            if (r <= acc)
+                return i;
+        }
+        return probs.Length - 1;
+    }
+}

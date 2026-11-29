@@ -12,6 +12,7 @@ using TaikoMapper.Ml.Evaluation;
 using TaikoMapper.Ml.Inference;
 using TaikoMapper.Ml.Model;
 using TaikoMapper.Ml.Representation;
+using TaikoMapper.Ml.Runtime;
 
 namespace TaikoMapper.Cli;
 
@@ -102,25 +103,41 @@ internal static class App
 
     private static int RunGenerate(string[] args)
     {
-        var parsed = new ArgParser(args, ValueOptions("--difficulty", "--seed", "--out", "--bpm", "--offset", "--model", "--author", "--temp", "--device"));
+        var parsed = new ArgParser(args, ValueOptions(
+            "--difficulty", "--seed", "--out", "--bpm", "--offset", "--model", "--author", "--temp",
+            "--title", "--artist", "--creator", "--source", "--tags"));
         var path = parsed.FirstPositional();
         if (path is null)
             return Error("generate requires an audio file path.");
 
-        var stars = parsed.GetDouble("--difficulty");
-        if (stars is null)
-            return Error("generate requires --difficulty <stars>.");
+        var spec = parsed.GetString("--difficulty");
+        if (spec is null)
+            return Error("generate requires --difficulty <stars> — or several: --difficulty \"Futsuu=2.5,Oni=4.8,6\".");
 
         var modelPath = parsed.GetString("--model");
         if (modelPath is null)
             return Error("generate requires --model <model.dat> (train one with `train`). Omit --author for a generic style.");
 
-        var seed = parsed.GetInt("--seed") ?? 0;
-        var bpm = parsed.GetDouble("--bpm");
-        var offset = parsed.GetDouble("--offset");
-        var outPath = parsed.GetString("--out") ?? Path.GetFileNameWithoutExtension(path) + ".osz";
+        var difficulties = DifficultyList.Parse(spec);
+        var title = parsed.GetString("--title");
+        var metadata = new MapsetMetadata(
+            title ?? Path.GetFileNameWithoutExtension(path),
+            parsed.GetString("--artist") ?? "Unknown Artist",
+            parsed.GetString("--creator") ?? "TaikoMapper",
+            parsed.GetString("--source") ?? string.Empty,
+            parsed.GetString("--tags") ?? string.Empty);
+        var options = new GenerationOptions(
+            parsed.GetDouble("--bpm"),
+            parsed.GetDouble("--offset"),
+            parsed.GetDouble("--temp") ?? 0.8,
+            parsed.GetInt("--seed") ?? 0);
 
-        return GenerateWithModel(path, modelPath, parsed.GetString("--author"), stars.Value, parsed.GetDouble("--temp") ?? 0.8, seed, bpm, offset, outPath, parsed.GetString("--device"));
+        var outPath = parsed.GetString("--out") ?? MapsetPackager.Sanitize(
+            title is null ? Path.GetFileNameWithoutExtension(path) + ".osz" : $"{metadata.Artist} - {metadata.Title}.osz");
+        if (!outPath.EndsWith(".osz", StringComparison.OrdinalIgnoreCase) && difficulties.Count > 1)
+            return Error("a bare .osu holds one difficulty — write several to a .osz.");
+
+        return GenerateWithModel(path, modelPath, parsed.GetString("--author"), difficulties, metadata, options, outPath);
     }
 
     // ---- dataset (build / inspect a training corpus) --------------------------
@@ -259,32 +276,52 @@ internal static class App
     }
 
     private static int GenerateWithModel(
-        string audioPath, string modelPath, string? authorName, double stars, double temperature, int seed, double? bpm, double? offset, string outPath, string? deviceSpec)
+        string audioPath, string modelPath, string? authorName, IReadOnlyList<DifficultyRequest> difficulties,
+        MapsetMetadata metadata, GenerationOptions options, string outPath)
     {
         if (!File.Exists(modelPath))
             return Error($"model not found: {modelPath}");
 
-        var device = TorchDevice.Resolve(deviceSpec, out var deviceLabel);
-        var (model, config) = StyleModelIo.Load(modelPath, device);
-        var authors = string.Join(", ", config.Authors.Keys);
+        // The model runs in plain C# — TorchSharp (and its native libtorch) is never loaded here.
+        var config = StyleModelIo.LoadConfig(modelPath);
+        var model = StyleModelRuntime.Load(modelPath);
 
         // --author is optional: omitting it generates in a generic, author-agnostic style
         // (the centroid of every learned author).
         var authorId = -1;
         if (authorName is not null && !config.Authors.TryGetValue(authorName, out authorId))
-            return Error($"unknown author '{authorName}'. Trained authors: {authors}");
+            return Error($"unknown author '{authorName}'. Trained authors: {string.Join(", ", config.Authors.Keys)}");
 
-        var result = new StyleGenerator()
-            .GenerateTargeted(audioPath, model, config, authorId, stars, bpm, offset, temperature, seed);
-        var chart = result.Chart;
-        var version = $"{authorName ?? "generic"} {result.StarRating:F1}";
-        WriteChartToFile(chart, audioPath, version, outPath);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var results = new StyleGenerator().GenerateMapset(audioPath, model, config, authorId, difficulties, options, ReportProgress);
 
-        Console.WriteLine($"Generated (model): {outPath}");
-        Console.WriteLine($"  author   : {authorName ?? "generic (all authors averaged)"}   device : {deviceLabel}");
-        Console.WriteLine($"  target   : {stars:F2}★   achieved : {result.StarRating:F2}★  (temp {temperature:F2}, {result.Iterations} iters, conditioning {result.Conditioning:F2})");
-        Console.WriteLine($"  notes    : {chart.NoteCount}  ({chart.NotesPerSecond:F1}/s)  {ColorBreakdown(chart)}");
+        if (outPath.EndsWith(".osz", StringComparison.OrdinalIgnoreCase))
+            MapsetPackager.Write(outPath, audioPath, metadata, [.. results.Select(r => new MapsetDifficulty(r.Name, r.Chart))]);
+        else
+            BeatmapIo.Save(TaikoBeatmapBuilder.Build(results[0].Chart, metadata, Path.GetFileName(audioPath), results[0].Name), outPath);
+
+        Console.WriteLine($"Generated: {outPath}  ({results.Count} difficult{(results.Count == 1 ? "y" : "ies")}, {clock.Elapsed.TotalSeconds:F1} s)");
+        Console.WriteLine($"  {metadata.Artist} - {metadata.Title} (by {metadata.Creator}) · style {authorName ?? "generic (all authors averaged)"} · temp {options.Temperature:F2} · seed {options.Seed}");
+        foreach (var r in results)
+        {
+            var thinned = !r.IsThinned
+                ? string.Empty
+                : "  thinned: " + string.Join(", ", new[]
+                {
+                    r.MinGapMs > 0 ? $"notes ≥{r.MinGapMs:F0} ms apart" : null,
+                    r.MaxNotes is { } budget ? $"strongest {budget} kept" : null,
+                }.Where(part => part is not null));
+            Console.WriteLine($"  {r.Name,-14} target {r.TargetStars,5:F2}★  achieved {r.StarRating,5:F2}★  {r.Chart.NoteCount,5} notes ({r.Chart.NotesPerSecond:F1}/s)  {ColorBreakdown(r.Chart)}{thinned}");
+        }
         return 0;
+    }
+
+    private static void ReportProgress(GenerationProgress progress)
+    {
+        if (progress.Stage == GenerationStage.Analyzing)
+            Console.WriteLine("  analyzing the audio…");
+        else if (progress.Stage == GenerationStage.Attempt)
+            Console.WriteLine($"  [{progress.DifficultyIndex + 1}/{progress.DifficultyCount}] {progress.DifficultyName}: try {progress.Attempt} → {progress.StarRating:F2}★");
     }
 
     // ---- difficulty -----------------------------------------------------------
@@ -302,30 +339,6 @@ internal static class App
     }
 
     // ---- shared ---------------------------------------------------------------
-
-    /// <summary>Builds the osu! beatmap from a chart and writes it as a .osz (with audio) or a bare .osu.</summary>
-    private static void WriteChartToFile(TaikoChart chart, string audioPath, string version, string outPath)
-    {
-        var title = Path.GetFileNameWithoutExtension(audioPath);
-        var beatmap = TaikoBeatmapBuilder.Build(chart, title, Path.GetFileName(audioPath), version);
-
-        if (outPath.EndsWith(".osz", StringComparison.OrdinalIgnoreCase))
-        {
-            var entryName = Sanitize($"{title} [{version}].osu");
-            OszPackager.Write(outPath, BeatmapIo.Encode(beatmap), entryName, audioPath);
-        }
-        else
-        {
-            BeatmapIo.Save(beatmap, outPath);
-        }
-    }
-
-    private static string Sanitize(string fileName)
-    {
-        foreach (var c in Path.GetInvalidFileNameChars())
-            fileName = fileName.Replace(c, '_');
-        return fileName;
-    }
 
     private static IReadOnlySet<string> ValueOptions(params string[] names) => new HashSet<string>(names, StringComparer.Ordinal);
 
@@ -455,16 +468,22 @@ internal static class App
                   star histogram; flags authors with too few maps for style learning.
 
               train <dataset-dir> --out <model.dat> [--epochs N] [--window W] [--stride S] [--batch B] [--seed N]
-                  Train the author-style model on a built dataset (TorchSharp, CPU). Writes
-                  <model.dat> + <model.dat>.json (author map + config).
+                    [--device auto|cpu|cuda]
+                  Train the author-style model on a built dataset (TorchSharp). Writes
+                  <model.dat> + <model.dat>.json (author map + config). --device cuda needs a
+                  CUDA build (-p:TorchBackend=cuda).
 
-              generate <audio> --model <model.dat> --difficulty <stars> [--author <name>] [--temp <t>]
-                       [--seed N] [--out map.osz] [--bpm <v>] [--offset <ms>]
-                  Generate a map from audio with a trained model. Targets the requested
-                  --difficulty (searches the model's conditioning) and applies playability
-                  guards (rate + hand-balance caps). Omit --author for a generic style — the
-                  average of all learned authors. Writes an importable .osz (audio + .osu) by
-                  default; use --out map.osu for a bare .osu. --temp is sampling temperature (0.8).
+              generate <audio> --model <model.dat> --difficulty <list> [--author <name>] [--temp <t>]
+                       [--seed N] [--out set.osz] [--bpm <v>] [--offset <ms>]
+                       [--title <t>] [--artist <a>] [--creator <c>] [--source <s>] [--tags <t>]
+                  Generate a mapset from audio with a trained model: one difficulty per entry of
+                  --difficulty — a star rating ("5.2") or a list ("Futsuu=2.5,Oni=4.8,6");
+                  unnamed entries get the usual taiko name for their stars. The audio is analysed
+                  once, so every difficulty shares the same timing; each one is searched until its
+                  official star rating matches, and playability guards apply. Omit --author for a
+                  generic style (the average of all learned authors). Writes one importable .osz
+                  (audio + every .osu); --out map.osu writes a bare .osu (one difficulty only).
+                  --temp is sampling temperature (0.8). Runs in plain C# on the CPU.
             """);
     }
 }

@@ -35,6 +35,12 @@ Thumbs.db
 *.wav
 !tests/**/Fixtures/**
 
+# Training corpora and trained models are derived from copyrighted maps — personal/offline use only; never
+# committed.
+/dataset*/
+/model*.dat
+/model*.dat.json
+
 # Reference maps (real .osu/.osz + audio) for calibration — copyrighted, personal/
 # offline use only; never committed. Keep the README so the folder is documented.
 /reference/*

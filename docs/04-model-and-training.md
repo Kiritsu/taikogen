@@ -2,7 +2,8 @@
 
 This chapter covers the network that decides the notes, the corpus it learns from, and how training
 works. Everything is in [`TaikoMapper.Ml`](../src/TaikoMapper.Ml), built on **TorchSharp** with the
-CPU `libtorch` backend (no GPU required).
+CPU `libtorch` backend (no GPU required). Generation doesn't use TorchSharp: it runs the trained weights in
+plain C# ([`TaikoMapper.Ml.Runtime`](../src/TaikoMapper.Ml.Runtime), see [docs/05](05-generation.md)).
 
 ## 4.1 The network
 

@@ -1,0 +1,233 @@
+using System.Security.Cryptography;
+using Microsoft.Extensions.Options;
+using TaikoMapper.Remote;
+
+namespace TaikoMapper.Web.Jobs;
+
+/// <summary>A job as the page sees it (e.g. to pick up again after a reload).</summary>
+public sealed record JobView(
+    string Id,
+    JobStage Stage,
+    DateTimeOffset Created,
+    JobRequest Request,
+    IReadOnlyList<JobProgress> Difficulties,
+    JobProgress? Latest,
+    JobResult? Result,
+    string? Error);
+
+/// <summary>One mapset being made: who asked, what for, where its song and result are, and how far it got.</summary>
+public sealed class Job(string id, string workspace, JobRequest request, string folder, string audioExtension, DateTimeOffset created)
+{
+    public string Id { get; } = id;
+    public string Workspace { get; } = workspace;
+    public JobRequest Request { get; } = request;
+    public string AudioExtension { get; } = audioExtension;
+    public string Folder { get; } = folder;
+    public string AudioPath => Path.Combine(Folder, "audio" + AudioExtension);
+    public string ResultPath => Path.Combine(Folder, "result.osz");
+    public DateTimeOffset Created { get; } = created;
+
+    public JobStage Stage { get; internal set; } = JobStage.Queued;
+    public string? AgentId { get; internal set; }
+    public DateTimeOffset Updated { get; internal set; } = created;
+    public JobProgress? Latest { get; internal set; }
+    public JobResult? Result { get; internal set; }
+    public string? Error { get; internal set; }
+    public bool HasResultFile { get; internal set; }
+
+    /// <summary>The latest progress of each difficulty, by index.</summary>
+    internal SortedDictionary<int, JobProgress> Difficulties { get; } = [];
+
+    public bool IsActive => Stage is not (JobStage.Done or JobStage.Failed);
+}
+
+/// <summary>
+/// The jobs of every workspace, in memory, with each job's song and .osz in its own folder under the data path.
+/// Jobs are deleted <see cref="StorageOptions.KeepJobsMinutes"/> after they were created (and on restart).
+/// </summary>
+public sealed class JobStore
+{
+    /// <summary>A job that reported nothing for this long is taken as lost (e.g. its PC restarted).</summary>
+    public static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(2);
+
+    private readonly string _root;
+    private readonly TimeSpan _keep;
+    private readonly TimeProvider _time;
+    private readonly Lock _gate = new();
+    private readonly Dictionary<string, Job> _jobs = [];
+
+    public JobStore(IOptions<StorageOptions> storage, TimeProvider time)
+    {
+        ArgumentNullException.ThrowIfNull(storage);
+        _root = Path.Combine(storage.Value.DataPath, "jobs");
+        _keep = TimeSpan.FromMinutes(Math.Max(1, storage.Value.KeepJobsMinutes));
+        _time = time;
+
+        // Jobs live in memory: whatever a previous run left on disk can't be reached any more.
+        if (Directory.Exists(_root))
+            Directory.Delete(_root, recursive: true);
+        Directory.CreateDirectory(_root);
+    }
+
+    public async Task<Job> CreateAsync(string workspace, JobRequest request, Stream audio, string audioExtension, CancellationToken cancellationToken)
+    {
+        var id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+        var job = new Job(id, workspace, request, Path.Combine(_root, id), audioExtension.ToLowerInvariant(), _time.GetUtcNow());
+        Directory.CreateDirectory(job.Folder);
+        await using (var file = File.Create(job.AudioPath))
+            await audio.CopyToAsync(file, cancellationToken);
+
+        lock (_gate)
+            _jobs[id] = job;
+        return job;
+    }
+
+    public Job? Get(string id)
+    {
+        lock (_gate)
+            return _jobs.GetValueOrDefault(id);
+    }
+
+    /// <summary>The workspace's job that is still running, if any. One that went silent is failed first.</summary>
+    public Job? ActiveFor(string workspace)
+    {
+        lock (_gate)
+        {
+            var now = _time.GetUtcNow();
+            foreach (var job in _jobs.Values.Where(j => j.Workspace == workspace && j.IsActive && now - j.Updated > StaleAfter))
+                FailLocked(job, "Your PC stopped answering during this job.");
+            return _jobs.Values.FirstOrDefault(j => j.Workspace == workspace && j.IsActive);
+        }
+    }
+
+    /// <summary>The workspace's jobs, newest first.</summary>
+    public IReadOnlyList<JobView> ViewsFor(string workspace)
+    {
+        lock (_gate)
+            return [.. _jobs.Values.Where(j => j.Workspace == workspace).OrderByDescending(j => j.Created).Select(ViewLocked)];
+    }
+
+    public void Assigned(Job job, string agentId)
+    {
+        lock (_gate)
+        {
+            job.AgentId = agentId;
+            job.Updated = _time.GetUtcNow();
+        }
+    }
+
+    public void Progress(Job job, JobProgress progress)
+    {
+        lock (_gate)
+        {
+            if (!job.IsActive)
+                return;
+            job.Stage = progress.Stage;
+            job.Latest = progress;
+            job.Updated = _time.GetUtcNow();
+            if (progress.DifficultyIndex >= 0)
+                job.Difficulties[progress.DifficultyIndex] = progress;
+        }
+    }
+
+    public async Task SaveResultAsync(Job job, Stream osz, long maxBytes, CancellationToken cancellationToken)
+    {
+        var temp = job.ResultPath + ".part";
+        await using (var file = File.Create(temp))
+        {
+            var buffer = new byte[81920];
+            long total = 0;
+            int read;
+            while ((read = await osz.ReadAsync(buffer, cancellationToken)) > 0)
+            {
+                total += read;
+                if (total > maxBytes)
+                    throw new InvalidDataException("The .osz is larger than the site accepts.");
+                await file.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+            }
+        }
+        File.Move(temp, job.ResultPath, overwrite: true);
+
+        lock (_gate)
+        {
+            job.HasResultFile = true;
+            job.Updated = _time.GetUtcNow();
+        }
+    }
+
+    public void Complete(Job job, JobResult result)
+    {
+        lock (_gate)
+        {
+            job.Result = result;
+            job.Stage = JobStage.Done;
+            job.Updated = _time.GetUtcNow();
+        }
+    }
+
+    public void Fail(Job job, string message)
+    {
+        lock (_gate)
+            FailLocked(job, message);
+    }
+
+    /// <summary>The job of a workspace's view (for the page), or null.</summary>
+    public JobView? ViewOf(Job job)
+    {
+        lock (_gate)
+            return ViewLocked(job);
+    }
+
+    /// <summary>Deletes jobs older than the keep time; returns how many.</summary>
+    public int Expire()
+    {
+        List<Job> expired;
+        lock (_gate)
+        {
+            var cutoff = _time.GetUtcNow() - _keep;
+            expired = [.. _jobs.Values.Where(j => j.Created < cutoff)];
+            foreach (var job in expired)
+                _jobs.Remove(job.Id);
+        }
+
+        foreach (var job in expired)
+        {
+            try
+            {
+                Directory.Delete(job.Folder, recursive: true);
+            }
+            catch (IOException)
+            {
+                // A download still reading it; the next pass (or a restart) removes it.
+            }
+        }
+        return expired.Count;
+    }
+
+    private void FailLocked(Job job, string message)
+    {
+        if (!job.IsActive)
+            return;
+        job.Stage = JobStage.Failed;
+        job.Error = message;
+        job.Updated = _time.GetUtcNow();
+    }
+
+    private static JobView ViewLocked(Job job) =>
+        new(job.Id, job.Stage, job.Created, job.Request, [.. job.Difficulties.Values], job.Latest, job.Result, job.Error);
+}
+
+/// <summary>Deletes expired jobs every minute.</summary>
+public sealed class JobCleanup(JobStore jobs, TimeProvider time, ILogger<JobCleanup> logger) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1), time);
+        while (await timer.WaitForNextTickAsync(stoppingToken))
+        {
+            var removed = jobs.Expire();
+            if (removed > 0)
+                logger.LogInformation("Deleted {Count} expired job(s).", removed);
+        }
+    }
+}

@@ -6,26 +6,29 @@ using TaikoMapper.Domain.Chart;
 using TaikoMapper.Domain.Timing;
 using TaikoMapper.Ml.Model;
 using TaikoMapper.Ml.Representation;
-using static TorchSharp.torch;
+using TaikoMapper.Ml.Runtime;
 
 namespace TaikoMapper.Ml.Inference;
 
-/// <summary>Outcome of difficulty targeting: the chosen chart, its official star rating, and how it was reached.</summary>
-public sealed record StyleTargetingResult(TaikoChart Chart, double StarRating, double Conditioning, int Iterations);
-
 /// <summary>
-/// Generate a <see cref="TaikoChart"/> from audio in a learned author's style.
-/// Analyses the audio on the same grid the model was trained on, then decodes tokens
-/// <b>autoregressively</b> — one tick at a time, feeding each emitted token back in — with
-/// temperature sampling from a seeded RNG (deterministic given the seed).
+/// Generates taiko charts from audio with a trained model, in a learned author's style (or the generic
+/// one). Analyses the audio on the same grid the model was trained on, then decodes tokens
+/// <b>autoregressively</b> — one tick at a time, feeding each emitted token back in — with temperature
+/// sampling from a seeded RNG (deterministic given the seed). The model runs in plain C#
+/// (<see cref="StyleModelRuntime"/>): no TorchSharp at generation time.
 /// </summary>
 /// <remarks>
 /// The model only <i>conditions</i> on a target difficulty, so its raw output overshoots/undershoots the
-/// request. <see cref="GenerateTargeted"/> closes the loop: it analyses the audio once, then binary-searches
-/// the conditioning value until the <b>official</b> star rating of the decoded chart hits the target.
+/// request. Each difficulty therefore binary-searches the conditioning value until the <b>official</b> star
+/// rating of the decoded chart hits its target. When even the model's easiest setting is too hard (easy
+/// targets on fast songs), a second search thins that easiest output (<see cref="NoteThinner"/>) instead.
+/// A mapset's difficulties all reuse the one audio analysis, so they share the same timing.
 /// </remarks>
 public sealed class StyleGenerator
 {
+    private static readonly int DifficultyIndex = Array.IndexOf(MapFeatureExtractor.FeatureNames, "target_difficulty");
+    private static readonly int OnsetStrengthIndex = Array.IndexOf(MapFeatureExtractor.FeatureNames, "onset_strength");
+
     private readonly Func<TaikoChart, double> _rate;
     private readonly PlayabilityGuard _guard;
 
@@ -37,62 +40,136 @@ public sealed class StyleGenerator
         _guard = guard ?? new PlayabilityGuard();
     }
 
-    /// <summary>Single-shot generation: the conditioning is <paramref name="targetStars"/> as-is (no targeting loop).</summary>
-    public TaikoChart Generate(
-        string audioPath,
-        TaikoStyleModel model,
-        ModelConfig config,
-        int authorId,
-        double targetStars,
-        double? bpm = null,
-        double? offset = null,
-        double temperature = 0.8,
-        int seed = 0)
-    {
-        ArgumentNullException.ThrowIfNull(model);
-        ArgumentNullException.ThrowIfNull(config);
-
-        var ctx = Analyze(audioPath, config, bpm, offset);
-        return ctx.IsEmpty ? ctx.EmptyChart : DecodeChart(ctx, model, config, authorId, targetStars / 10.0, temperature, seed);
-    }
-
     /// <summary>
-    /// Generates and <b>difficulty-targets</b>: binary-searches the conditioning value so the decoded chart's
-    /// official star rating approaches <paramref name="targetStars"/>. The audio is analysed once; only the
-    /// (cheap) re-decode runs per iteration.
+    /// Generates a mapset: one difficulty-targeted chart per request, in order. The audio is analysed once,
+    /// so every difficulty shares its timing. <paramref name="authorId"/> &lt; 0 means no author: the generic
+    /// style (the mean of every learned author).
     /// </summary>
-    public StyleTargetingResult GenerateTargeted(
+    public IReadOnlyList<GeneratedDifficulty> GenerateMapset(
         string audioPath,
-        TaikoStyleModel model,
+        StyleModelRuntime model,
         ModelConfig config,
         int authorId,
-        double targetStars,
-        double? bpm = null,
-        double? offset = null,
-        double temperature = 0.8,
-        int seed = 0,
-        double tolerance = 0.25,
-        int maxIterations = 6)
+        IReadOnlyList<DifficultyRequest> difficulties,
+        GenerationOptions? options = null,
+        Action<GenerationProgress>? progress = null)
     {
+        ArgumentException.ThrowIfNullOrEmpty(audioPath);
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(difficulties);
+        if (difficulties.Count == 0)
+            throw new ArgumentException("Ask for at least one difficulty.", nameof(difficulties));
+        if (difficulties.Any(d => !double.IsFinite(d.TargetStars) || d.TargetStars <= 0))
+            throw new ArgumentException("Every target star rating must be a positive number.", nameof(difficulties));
+        if (config.FeatureCount != model.FeatureCount)
+            throw new InvalidDataException($"The model takes {model.FeatureCount} features but its config says {config.FeatureCount}.");
 
-        var ctx = Analyze(audioPath, config, bpm, offset);
-        if (ctx.IsEmpty)
-            return new StyleTargetingResult(ctx.EmptyChart, 0.0, 0.0, 0);
+        options ??= new GenerationOptions();
+        var names = TaikoDifficultyNames.Resolve(difficulties);
+        var count = difficulties.Count;
 
-        var charts = new Dictionary<double, TaikoChart>();
-        var (conditioning, starRating, iterations) = SearchConditioning(
-            c =>
+        progress?.Invoke(new GenerationProgress(GenerationStage.Analyzing, -1, count, null, 0, 0.0));
+        var song = Analyze(audioPath, config, options.Bpm, options.Offset);
+
+        var decoder = model.CreateDecoder(authorId < 0 ? model.GenericStyleVector() : model.StyleVector(authorId));
+        var authorName = authorId < 0
+            ? "generic"
+            : config.Authors.FirstOrDefault(kv => kv.Value == authorId).Key ?? "model";
+
+        // Same conditioning + thinning + seed ⇒ same chart. Every search starts at 0.5, 0.25…, so
+        // difficulties repeat each other's attempts: decode each conditioning and rate each variant once.
+        var decoded = new Dictionary<double, TaikoToken[]>();
+        var rated = new Dictionary<(double Conditioning, double MinGapMs, int MaxNotes), (TaikoChart Chart, double Stars)>();
+
+        (TaikoChart Chart, double Stars) Rate(double conditioning, double minGapMs, int maxNotes)
+        {
+            if (rated.TryGetValue((conditioning, minGapMs, maxNotes), out var known))
+                return known;
+            if (!decoded.TryGetValue(conditioning, out var tokens))
+                decoded[conditioning] = tokens = DecodeTokens(song, decoder, conditioning, options);
+
+            var final = minGapMs > 0 || maxNotes != int.MaxValue
+                ? NoteThinner.Thin(tokens, song.TickTimesMs, song.MetricLevels, song.OnsetStrength, minGapMs, maxNotes)
+                : tokens;
+            var chart = ToChart(song, authorName, final);
+            return rated[(conditioning, minGapMs, maxNotes)] = (chart, _rate(chart));
+        }
+
+        var results = new GeneratedDifficulty[count];
+        for (var i = 0; i < count; i++)
+        {
+            var index = i;
+            var target = difficulties[index].TargetStars;
+            var tolerance = options.Tolerance;
+            if (song.IsEmpty)
             {
-                var chart = DecodeChart(ctx, model, config, authorId, c, temperature, seed);
-                charts[c] = chart;
-                return _rate(chart);
-            },
-            targetStars, tolerance, maxIterations);
+                results[index] = new GeneratedDifficulty(names[index], target, song.EmptyChart, 0.0, 0.0, 0);
+                progress?.Invoke(new GenerationProgress(GenerationStage.DifficultyDone, index, count, names[index], 0, 0.0));
+                continue;
+            }
 
-        return new StyleTargetingResult(charts[conditioning], starRating, conditioning, iterations);
+            var attempt = 0;
+            double Try(double conditioning, double minGapMs, int maxNotes = int.MaxValue)
+            {
+                var stars = Rate(conditioning, minGapMs, maxNotes).Stars;
+                progress?.Invoke(new GenerationProgress(GenerationStage.Attempt, index, count, names[index], ++attempt, stars));
+                return stars;
+            }
+
+            // 1) Steer the model: search its difficulty conditioning.
+            var (conditioning, starRating, iterations) = SearchConditioning(c => Try(c, 0.0), target, tolerance, options.MaxIterations);
+            var best = (Conditioning: conditioning, MinGapMs: 0.0, MaxNotes: int.MaxValue, Stars: starRating, Iteration: iterations);
+            bool Closer(double stars) => Math.Abs(stars - target) < Math.Abs(best.Stars - target);
+
+            // 2) Still too hard? The model's easiest setting can't go lower (fast songs), so thin its
+            //    easiest output, searching the minimum gap between notes until the target is reached.
+            if (starRating > target + tolerance)
+            {
+                var easiest = Try(0.0, 0.0);
+                if (Closer(easiest))
+                    best = (0.0, 0.0, int.MaxValue, easiest, attempt);
+
+                if (easiest > target + tolerance)
+                {
+                    // The search variable x = 1 − gap / MaxGap makes the rating rise with x, as the search expects.
+                    var afterEasiest = attempt;
+                    var (x, thinnedStars, thinIteration) = SearchConditioning(v => Try(0.0, GapFor(v)), target, tolerance, options.MaxIterations);
+                    if (Closer(thinnedStars))
+                        best = (0.0, GapFor(x), int.MaxValue, thinnedStars, afterEasiest + thinIteration);
+
+                    // 3) The gap moves in coarse steps (a note every beat, every two beats…). If the target
+                    //    falls between two steps, start from the denser one and keep its strongest notes up
+                    //    to a budget, searching the budget between the two steps' note counts.
+                    if (Math.Abs(best.Stars - target) > tolerance)
+                    {
+                        var gapTries = rated
+                            .Where(kv => kv.Key.Conditioning == 0.0 && kv.Key.MaxNotes == int.MaxValue)
+                            .Select(kv => (kv.Key.MinGapMs, kv.Value.Stars, Notes: kv.Value.Chart.NoteCount))
+                            .ToList();
+                        var denser = gapTries.Where(t => t.Stars > target).MinBy(t => t.Stars);
+                        var sparser = gapTries.Where(t => t.Stars < target).OrderByDescending(t => t.Stars).Select(t => t.Notes).FirstOrDefault();
+                        int Budget(double v) => sparser + (int)Math.Round(v * (denser.Notes - sparser));
+
+                        var afterGaps = attempt;
+                        var (y, budgetStars, budgetIteration) = SearchConditioning(v => Try(0.0, denser.MinGapMs, Budget(v)), target, tolerance, options.MaxIterations);
+                        if (Closer(budgetStars))
+                            best = (0.0, denser.MinGapMs, Budget(y), budgetStars, afterGaps + budgetIteration);
+                    }
+                }
+            }
+
+            var chosen = rated[(best.Conditioning, best.MinGapMs, best.MaxNotes)].Chart;
+            results[index] = new GeneratedDifficulty(
+                names[index], target, chosen, best.Stars, best.Conditioning, best.Iteration,
+                best.MinGapMs, best.MaxNotes == int.MaxValue ? null : best.MaxNotes);
+            progress?.Invoke(new GenerationProgress(GenerationStage.DifficultyDone, index, count, names[index], best.Iteration, best.Stars));
+        }
+
+        return results;
     }
+
+    private static double GapFor(double u) => (1.0 - u) * NoteThinner.MaxGapMs;
 
     /// <summary>
     /// Binary-searches a conditioning value in [0, 1] so <paramref name="starRatingOf"/> approaches
@@ -132,7 +209,7 @@ public sealed class StyleGenerator
         return (bestC, bestSr, bestIter);
     }
 
-    private static GenContext Analyze(string audioPath, ModelConfig config, double? bpm, double? offset)
+    private static SongAnalysis Analyze(string audioPath, ModelConfig config, double? bpm, double? offset)
     {
         var audio = AudioDecoder.Decode(audioPath);
         var analysis = new RhythmAnalyzer().Analyze(audio, bpm, offset);
@@ -142,102 +219,66 @@ public sealed class StyleGenerator
 
         var onsets = grid.Onsets.Where(o => o.OnTick).OrderBy(o => o.SnappedMs).ToList();
         if (onsets.Count == 0)
-            return GenContext.Empty(new TaikoChart(segments, []));
+            return SongAnalysis.Empty(new TaikoChart(segments, []));
 
         var tokenGrid = TokenGrid.Build(segments, ticksPerBeat, onsets[^1].SnappedMs);
         var features = new MapFeatureExtractor().Extract(tokenGrid, grid.Onsets, analysis.Onsets, 0.0);
 
         var tickTimes = new double[tokenGrid.Count];
+        var metricLevels = new int[tokenGrid.Count];
+        var onsetStrength = new float[tokenGrid.Count];
         for (var t = 0; t < tickTimes.Length; t++)
+        {
             tickTimes[t] = tokenGrid.TimeMsOf(t);
+            var segment = segments[tokenGrid.SegmentIndexOfTick(t)];
+            metricLevels[t] = NoteThinner.MetricLevel(tokenGrid.LocalTickOf(t), ticksPerBeat, segment.BeatsPerMeasure);
+            onsetStrength[t] = features[t][OnsetStrengthIndex];
+        }
 
-        return new GenContext(segments, ticksPerBeat, tokenGrid, features, tickTimes);
+        return new SongAnalysis(segments, ticksPerBeat, tokenGrid, features, tickTimes, metricLevels, onsetStrength);
     }
 
-    private TaikoChart DecodeChart(GenContext ctx, TaikoStyleModel model, ModelConfig config, int authorId, double conditioning, double temperature, int seed)
+    /// <summary>Decodes the song at one conditioning value and applies the playability guards.</summary>
+    private TaikoToken[] DecodeTokens(SongAnalysis song, StyleDecoder decoder, double conditioning, GenerationOptions options)
     {
         var difficulty = (float)Math.Clamp(conditioning, 0.0, 1.0);
-        foreach (var row in ctx.Features)
+        foreach (var row in song.Features)
             row[DifficultyIndex] = difficulty;
 
-        var tokens = Decode(model, ctx.Features, authorId, config.FeatureCount, temperature, seed);
-        tokens = _guard.Apply(tokens, ctx.TickTimesMs);
-
-        var authorName = authorId < 0
-            ? "generic"
-            : config.Authors.FirstOrDefault(kv => kv.Value == authorId).Key ?? "model";
-        var tokenized = new TokenizedMap(authorName, ctx.Segments, ctx.TicksPerBeat, ctx.TokenGrid.SegmentCounts, tokens);
-        return new MapTokenizer(ctx.TicksPerBeat).Decode(tokenized);
+        var ids = decoder.Decode(song.Features, options.Temperature, options.Seed);
+        var tokens = new TaikoToken[ids.Length];
+        for (var t = 0; t < ids.Length; t++)
+            tokens[t] = (TaikoToken)ids[t];
+        return _guard.Apply(tokens, song.TickTimesMs);
     }
 
-    private static readonly int DifficultyIndex = Array.IndexOf(MapFeatureExtractor.FeatureNames, "target_difficulty");
-
-    private static TaikoToken[] Decode(TaikoStyleModel model, float[][] features, int authorId, int featureCount, double temperature, int seed)
+    private static TaikoChart ToChart(SongAnalysis song, string authorName, TaikoToken[] tokens)
     {
-        model.eval();
-        var rng = new Random(seed);
-        var temp = Math.Max(temperature, 1e-3);
-        var length = features.Length;
-        var tokens = new TaikoToken[length];
-        var dev = model.Device;
-
-        using var _ = no_grad();
-        using var outer = NewDisposeScope();
-        // authorId < 0 ⇒ no author given ⇒ condition on the centroid of all learned styles.
-        var style = authorId < 0 ? model.GenericStyleVector() : model.StyleVector(authorId);
-
-        Tensor? h = null;
-        var prev = TaikoStyleModel.Bos;
-        for (var t = 0; t < length; t++)
-        {
-            using var scope = NewDisposeScope();
-            using var featT = tensor(features[t]).reshape(1, 1, featureCount).to(dev);
-            using var prevT = tensor([prev]).reshape(1, 1).to(dev);
-
-            var (logits, hN) = model.RunSequenceWithStyle(featT, style, prevT, h);
-            var probs = (logits.reshape(TaikoStyleModel.Vocab) / temp).softmax(0).cpu().data<float>().ToArray();
-
-            var token = Sample(probs, rng);
-            tokens[t] = (TaikoToken)token;
-            prev = token;
-
-            h?.Dispose();
-            h = hN.MoveToOuterDisposeScope();
-        }
-        h?.Dispose();
-        return tokens;
+        var tokenized = new TokenizedMap(authorName, song.Segments, song.TicksPerBeat, song.TokenGrid.SegmentCounts, tokens);
+        return new MapTokenizer(song.TicksPerBeat).Decode(tokenized);
     }
 
-    private static int Sample(float[] probs, Random rng)
-    {
-        var r = rng.NextDouble();
-        var acc = 0.0;
-        for (var i = 0; i < probs.Length; i++)
-        {
-            acc += probs[i];
-            if (r <= acc)
-                return i;
-        }
-        return probs.Length - 1;
-    }
-
-    /// <summary>The reusable per-song analysis (everything but the conditioning column, which varies per candidate).</summary>
-    private sealed class GenContext(
+    /// <summary>The reusable per-song analysis (everything but the conditioning column, which varies per attempt).</summary>
+    private sealed class SongAnalysis(
         IReadOnlyList<TimingSegment> segments,
         int ticksPerBeat,
         TokenGrid tokenGrid,
         float[][] features,
-        double[] tickTimesMs)
+        double[] tickTimesMs,
+        int[] metricLevels,
+        float[] onsetStrength)
     {
         public IReadOnlyList<TimingSegment> Segments { get; } = segments;
         public int TicksPerBeat { get; } = ticksPerBeat;
         public TokenGrid TokenGrid { get; } = tokenGrid;
         public float[][] Features { get; } = features;
         public double[] TickTimesMs { get; } = tickTimesMs;
+        public int[] MetricLevels { get; } = metricLevels;
+        public float[] OnsetStrength { get; } = onsetStrength;
         public bool IsEmpty { get; private init; }
         public TaikoChart EmptyChart { get; private init; } = null!;
 
-        public static GenContext Empty(TaikoChart chart) =>
-            new([], 0, null!, [], []) { IsEmpty = true, EmptyChart = chart };
+        public static SongAnalysis Empty(TaikoChart chart) =>
+            new([], 0, null!, [], [], [], []) { IsEmpty = true, EmptyChart = chart };
     }
 }

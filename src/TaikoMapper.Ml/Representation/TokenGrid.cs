@@ -87,6 +87,9 @@ internal sealed class TokenGrid
         return Segments.Count - 1;
     }
 
+    /// <summary>Position of global tick <paramref name="tick"/> within its segment (ticks since the segment start).</summary>
+    public int LocalTickOf(int tick) => tick - _cum[SegmentIndexOfTick(tick)];
+
     /// <summary>Absolute time (ms) of global tick <paramref name="tick"/>.</summary>
     public double TimeMsOf(int tick)
     {

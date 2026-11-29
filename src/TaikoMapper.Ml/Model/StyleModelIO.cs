@@ -33,12 +33,18 @@ public static class StyleModelIo
         File.WriteAllText(path + ".json", JsonSerializer.Serialize(config, JsonOptions));
     }
 
-    public static (TaikoStyleModel model, ModelConfig config) Load(string path, Device? device = null)
+    /// <summary>Reads only the <c>.json</c> sidecar — all that generation needs besides the weights.</summary>
+    public static ModelConfig LoadConfig(string path)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
-        var config = JsonSerializer.Deserialize<ModelConfig>(File.ReadAllText(path + ".json"))
-                     ?? throw new InvalidDataException($"Missing/invalid model config: {path}.json");
+        return JsonSerializer.Deserialize<ModelConfig>(File.ReadAllText(path + ".json"))
+               ?? throw new InvalidDataException($"Missing/invalid model config: {path}.json");
+    }
 
+    /// <summary>Loads the TorchSharp model (for training / evaluation); generation uses <c>StyleModelRuntime</c> instead.</summary>
+    public static (TaikoStyleModel model, ModelConfig config) Load(string path, Device? device = null)
+    {
+        var config = LoadConfig(path);
         var model = new TaikoStyleModel(config.FeatureCount, config.AuthorCount, config.DModel, config.DHidden, config.Layers);
         model.load(path); // weights load onto CPU
         if (device is not null)

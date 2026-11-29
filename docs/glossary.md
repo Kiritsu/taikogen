@@ -86,8 +86,17 @@ value, never a heuristic.
 **Playability guard** — a post-decode pass that caps the note rate and breaks runaway single-color
 streaks so the map stays humanly playable.
 
+**Thinning** — removing the model's weakest notes (by position in the bar, then loudness) to reach an
+easy target the model alone overshoots; controlled by a minimum gap between notes and a note budget.
+
 **Window / stride** — the fixed length a long map is sliced into for training, and how far each slice
 advances.
 
-**`.osu` / `.osz`** — an osu! beatmap file, and a zip of the beatmap plus its audio (imports directly
-into osu!lazer).
+**`.osu` / `.osz`** — an osu! beatmap file (one difficulty), and a zip of a mapset's difficulties plus
+their audio (imports directly into osu!lazer).
+
+**Mapset** — the difficulties made for one song, sharing its audio, metadata and timing. Taiko
+difficulties are usually named Kantan, Futsuu, Muzukashii, Oni, Inner Oni and Ura Oni, from easiest up.
+
+**Runtime (plain-C# model)** — `TaikoMapper.Ml.Runtime`: runs the trained weights without TorchSharp,
+for generation (natively or in WebAssembly).

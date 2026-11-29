@@ -1,0 +1,119 @@
+using System.Diagnostics;
+using System.Net.Http.Headers;
+using TaikoMapper.Beatmap.Conversion;
+using TaikoMapper.Beatmap.IO;
+using TaikoMapper.Ml.Inference;
+using TaikoMapper.Ml.Model;
+using TaikoMapper.Ml.Runtime;
+using TaikoMapper.Remote;
+
+namespace TaikoMapper.Agent;
+
+/// <summary>A model ready to generate with: where it came from, how to show it, its config and its runtime.</summary>
+public sealed record LoadedModel(string Path, string Label, ModelConfig Config, StyleModelRuntime Runtime);
+
+/// <summary>A finished job: what goes back to the site, and where a copy of the .osz was kept on this PC (if asked).</summary>
+public sealed record JobOutcome(JobResult Result, string? KeptOsz);
+
+/// <summary>
+/// Runs one job: downloads the song, generates every difficulty (reporting each step), packages the .osz, uploads it
+/// and optionally keeps a copy. Its temporary files are deleted whatever happens.
+/// </summary>
+public sealed class JobRunner(HttpClient http, Action<string> log)
+{
+    /// <param name="report">Sends a step to the site (in order).</param>
+    /// <param name="keepIn">A folder to keep a copy of the .osz in, or null.</param>
+    public async Task<JobOutcome> RunAsync(
+        JobAssignment assignment, LoadedModel model, Action<JobProgress> report, string? keepIn, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(assignment);
+        ArgumentNullException.ThrowIfNull(model);
+        var request = assignment.Request;
+        if (JobLimits.Problem(request) is { } problem)
+            throw new InvalidOperationException(problem);
+        if (!JobLimits.AudioExtensions.Contains(assignment.AudioExtension))
+            throw new InvalidOperationException($"Can't decode {assignment.AudioExtension} songs.");
+
+        var authorId = -1;
+        if (request.Author is { } author && !model.Config.Authors.TryGetValue(author, out authorId))
+            throw new InvalidOperationException($"This PC's model has no mapper named '{author}'.");
+
+        var folder = Path.Combine(Path.GetTempPath(), "taikomapper-agent", assignment.JobId);
+        Directory.CreateDirectory(folder);
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            report(new JobProgress(assignment.JobId, JobStage.Downloading));
+            var audioPath = Path.Combine(folder, "audio" + assignment.AudioExtension);
+            await DownloadAsync(Protocol.Routes.JobAudio(assignment.JobId), audioPath, cancellationToken);
+
+            var difficulties = request.Difficulties.Select(d => new DifficultyRequest(d.Stars, d.Name)).ToList();
+            var options = new GenerationOptions(Temperature: request.Temperature, Seed: request.Seed);
+            var results = await Task.Run(
+                () => new StyleGenerator().GenerateMapset(audioPath, model.Runtime, model.Config, authorId, difficulties, options, p => report(ToProgress(assignment.JobId, p))),
+                cancellationToken);
+
+            report(new JobProgress(assignment.JobId, JobStage.Packaging));
+            var oszPath = Path.Combine(folder, "mapset.osz");
+            var metadata = new MapsetMetadata(request.Title, request.Artist, request.Creator, request.Source, request.Tags);
+            MapsetPackager.Write(oszPath, audioPath, metadata, [.. results.Select(r => new MapsetDifficulty(r.Name, r.Chart))]);
+
+            report(new JobProgress(assignment.JobId, JobStage.Uploading));
+            await UploadAsync(Protocol.Routes.JobUpload(assignment.JobId), oszPath, cancellationToken);
+
+            foreach (var r in results)
+                log($"  {r.Name,-14} {r.TargetStars,5:F2}★ → {r.StarRating,5:F2}★  {r.Chart.NoteCount,5} notes{(r.IsThinned ? "  (thinned)" : "")}");
+
+            var kept = keepIn is null
+                ? null
+                : OsuImport.Keep(oszPath, keepIn, MapsetPackager.Sanitize($"{request.Artist} - {request.Title}.osz"));
+            var result = new JobResult(
+                assignment.JobId,
+                [.. results.Select(r => new DifficultyResult(r.Name, r.TargetStars, r.StarRating, r.Chart.NoteCount, r.IsThinned))],
+                clock.Elapsed.TotalSeconds);
+            return new JobOutcome(result, kept);
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+            catch (IOException)
+            {
+                // Best effort: the OS cleans the temp folder eventually.
+            }
+        }
+    }
+
+    private static JobProgress ToProgress(string jobId, GenerationProgress progress) => new(
+        jobId,
+        progress.Stage switch
+        {
+            GenerationStage.Analyzing => JobStage.Analyzing,
+            GenerationStage.Attempt => JobStage.Attempt,
+            _ => JobStage.DifficultyDone,
+        },
+        progress.DifficultyIndex,
+        progress.DifficultyCount,
+        progress.DifficultyName,
+        progress.Attempt,
+        progress.StarRating);
+
+    private async Task DownloadAsync(string path, string destination, CancellationToken cancellationToken)
+    {
+        using var response = await http.GetAsync(path, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        response.EnsureSuccessStatusCode();
+        await using var file = File.Create(destination);
+        await response.Content.CopyToAsync(file, cancellationToken);
+    }
+
+    private async Task UploadAsync(string path, string oszPath, CancellationToken cancellationToken)
+    {
+        await using var file = File.OpenRead(oszPath);
+        using var content = new StreamContent(file);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/x-osu-beatmap-archive");
+        using var response = await http.PutAsync(path, content, cancellationToken);
+        response.EnsureSuccessStatusCode();
+    }
+}

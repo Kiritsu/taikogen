@@ -1,0 +1,86 @@
+@page
+@model IndexModel
+@{
+    ViewData["Title"] = "TaikoMapper";
+}
+
+<section class="card" id="pc">
+    <h2>Your PC</h2>
+    <p id="pc-status" class="status">Connecting…</p>
+    <div id="pair" hidden>
+        <p>Mapsets are generated on your own computer by the TaikoMapper agent. To set it up, once:</p>
+        <ol class="steps">
+            <li>
+                Download the agent for Windows:
+                <a id="agent-download" href="/download/agent" hidden>taikomapper-agent.exe</a>
+                <small id="agent-size"></small>
+                <span id="no-download">ask the site's owner for it.</span>
+            </li>
+            <li>Run it. Windows may say it protected your PC (the agent isn't signed): <em>More info → Run anyway</em>.</li>
+            <li>
+                When it asks for a code, give it this one:
+                <button type="button" id="pair-button" class="secondary small">Get a pairing code</button>
+                <span id="pair-details" hidden><span class="code" id="pair-code"></span> <small id="pair-expiry"></small></span>
+            </li>
+        </ol>
+        <p class="hint">After that, just start the agent: it remembers this site, gets the model from it and reconnects by itself.</p>
+        <details>
+            <summary>From a command line instead</summary>
+            <pre id="pair-command">taikomapper-agent --server &lt;this site&gt; --pair &lt;code&gt;</pre>
+        </details>
+    </div>
+</section>
+
+<form class="card" id="job-form" novalidate>
+    <h2>New mapset</h2>
+
+    <label class="drop" id="drop">
+        <input type="file" id="audio" accept=".mp3,.ogg,.wav" />
+        <span id="drop-label">Drop a song here, or click to choose one (.mp3, .ogg, .wav)</span>
+    </label>
+
+    <div class="grid">
+        <label>Title <input id="title" maxlength="200" required /></label>
+        <label>Artist <input id="artist" maxlength="200" required /></label>
+        <label>Creator <input id="creator" maxlength="200" required placeholder="your name" /></label>
+        <label>Source <input id="source" maxlength="200" placeholder="optional" /></label>
+        <label class="wide">Tags <input id="tags" maxlength="200" placeholder="optional, space-separated" /></label>
+    </div>
+
+    <h3>Difficulties</h3>
+    <table class="difficulties">
+        <thead><tr><th>Name <small>(optional)</small></th><th>Stars</th><th></th></tr></thead>
+        <tbody id="difficulties"></tbody>
+    </table>
+    <button type="button" id="add-difficulty" class="secondary">Add a difficulty</button>
+    <p class="hint">Unnamed difficulties are named from their stars: Kantan, Futsuu, Muzukashii, Oni, Inner Oni, Ura Oni.</p>
+
+    <details>
+        <summary>Style and randomness</summary>
+        <div class="grid">
+            <label>Mapper style <select id="author"><option value="">Generic (all mappers blended)</option></select></label>
+            <label>Seed <input type="number" id="seed" value="0" step="1" /></label>
+            <label>Temperature <input type="number" id="temperature" value="0.8" min="0.1" max="2" step="0.05" /></label>
+        </div>
+        <p class="hint">The same song, settings and seed always give the same mapset. Lower temperature is cleaner, higher is more varied.</p>
+    </details>
+
+    <button type="submit" id="generate" disabled>Generate</button>
+    <p id="form-error" class="error" role="alert"></p>
+</form>
+
+<section class="card" id="job" hidden>
+    <h2 id="job-title"></h2>
+    <p id="job-stage" class="status"></p>
+    <progress id="upload-progress" max="1" value="0" hidden></progress>
+    <table class="results">
+        <thead><tr><th>Difficulty</th><th>Target</th><th>Result</th><th>Notes</th></tr></thead>
+        <tbody id="job-difficulties"></tbody>
+    </table>
+    <a id="download" class="button" hidden>Download the .osz</a>
+</section>
+
+@section Scripts {
+    <script src="https://cdn.jsdelivr.net/npm/@@microsoft/signalr@10.0.11/dist/browser/signalr.min.js" crossorigin="anonymous"></script>
+    <script src="~/js/app.js" asp-append-version="true"></script>
+}

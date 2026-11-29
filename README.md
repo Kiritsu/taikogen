@@ -4,8 +4,8 @@ Generate playable **osu!taiko** beatmaps from arbitrary audio, using a neural mo
 existing maps.
 
 The tool listens to a song, works out its timing and rhythmic structure, then a model places and
-colors the taiko notes — in a chosen mapper's style, or a generic blend of all of them — at a
-requested difficulty. The result is an importable `.osz`.
+colors the taiko notes — in a chosen mapper's style, or a generic blend of all of them — at one or
+more requested difficulties. The result is an importable `.osz` mapset (the song + every difficulty).
 
 ```
 audio ──▶ analysis (timing + onset grid) ──▶ model (per-tick tokens) ──▶ beatmap (.osz)
@@ -45,8 +45,8 @@ dotnet run --project src/TaikoMapper.Cli -- dataset stats dataset
 # 3. Train the model (TorchSharp, CPU)
 dotnet run --project src/TaikoMapper.Cli -- train dataset --out model.dat --epochs 12
 
-# 4. Generate a map — in an author's style, or omit --author for a generic style
-dotnet run --project src/TaikoMapper.Cli -- generate path/to/song.mp3 --model model.dat --author grumd --difficulty 6 --out map.osz
+# 4. Generate a mapset — several difficulties in one .osz (omit --author for a generic style)
+dotnet run --project src/TaikoMapper.Cli -- generate path/to/song.mp3 --model model.dat --difficulty "Futsuu=2.5,Oni=4.8,6.5" --title "Song" --artist "Band" --creator "Me"
 ```
 
 Audio and timing can be used on their own, without a model:
@@ -68,7 +68,8 @@ A from-scratch guide to the whole system lives in [`docs/`](docs/README.md):
 5. [Generation](docs/05-generation.md) — decoding, difficulty targeting, playability guards
 6. [Command line](docs/06-cli.md) — every command and flag
 7. [Architecture](docs/07-architecture.md) — projects, dependencies, design principles
-8. [Glossary](docs/glossary.md)
+8. [The website and the agent](docs/08-website.md) — mapsets from a web page, generated on your own PC
+9. [Glossary](docs/glossary.md)
 
 ## Layout
 
@@ -78,12 +79,17 @@ src/
   TaikoMapper.Audio/     # decode + onset/tempo analysis + automatic timing detection
   TaikoMapper.Beatmap/   # osu! library wrapper: load/save .osu, official difficulty
   TaikoMapper.Ml/        # the mapper: tokenizer, features, model, training, inference
+  TaikoMapper.Ml.Runtime/ # runs a trained model in plain C# (no TorchSharp) — used by generation
   TaikoMapper.Cli/       # console host
-tests/                   # one test project per src project
+  TaikoMapper.Remote/    # website ↔ page ↔ agent protocol (messages, hub names)
+  TaikoMapper.Web/       # the website: page + relay hub (never runs the model)
+  TaikoMapper.Agent/     # the helper on a person's PC: takes jobs from the site, generates, sends the .osz back
+tests/                   # one test project per src project (Ml.Runtime in Ml.Tests; Web.Tests for the site)
+bench/                   # timing spikes, outside the solution (e.g. the model in WebAssembly)
 ```
 
-`Domain` depends on nothing; `Audio` and `Beatmap` depend on `Domain`; `Ml` depends on
-`Domain` + `Beatmap` + `Audio`; `Cli` composes everything.
+`Domain`, `Ml.Runtime` and `Remote` depend on nothing; `Audio` and `Beatmap` depend on `Domain`; `Ml` depends on
+`Domain` + `Beatmap` + `Audio` + `Ml.Runtime`; `Cli` and `Agent` compose the mapper; `Web` depends only on `Remote`.
 
 ## Key dependencies
 
@@ -91,4 +97,5 @@ tests/                   # one test project per src project
 - **osu!** — `ppy.osu.Game` + `ppy.osu.Game.Rulesets.Taiko` for `.osu` IO and the official difficulty
   calculator (one pinned version is the ground truth for star ratings).
 - **Audio** — `FftFlat` (FFT), `NAudio.Core` (WAV + resampling), `NLayer` (MP3), `NVorbis` (Ogg).
-- **ML** — `TorchSharp` with the `libtorch-cpu` backend (CPU only; no CUDA/ROCm required).
+- **ML** — `TorchSharp` with the `libtorch-cpu` backend for training (CUDA optional, see
+  [docs/06 → Devices](docs/06-cli.md#devices)); generation runs the model in plain C# with no ML library.

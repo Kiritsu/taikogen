@@ -1,0 +1,108 @@
+# 8. The website and the agent
+
+The website lets friends make mapsets without the command line: drop a song, fill in the metadata, list the
+difficulties, press **Generate**, download the `.osz`. The generation itself never runs on the website's server: it
+runs on the person's own PC, in a small helper — the **agent** — that the site sends the job to.
+
+```
+  browser (page) ──HTTP──▶  website (relay)  ◀──SignalR──  agent on the person's PC
+        ▲                      │     ▲                       │ generate (plain-C# model,
+        └────── SignalR ───────┘     └──── HTTP: song ↓ .osz ↑┘ official star rating, .osz)
+```
+
+Three projects:
+
+- [`TaikoMapper.Remote`](../src/TaikoMapper.Remote) — the protocol: hub paths and method names
+  ([`Protocol`](../src/TaikoMapper.Remote/Protocol.cs)) and the messages
+  ([`Messages`](../src/TaikoMapper.Remote/Messages.cs)): `JobRequest`, `JobAssignment`, `JobProgress`,
+  `JobResult`, `AgentInfo`, `AgentStatus`, and `JobLimits` (what both ends accept). Depends on nothing.
+- [`TaikoMapper.Web`](../src/TaikoMapper.Web) — the site (ASP.NET Core: Razor Pages, a little JavaScript, SignalR). It
+  depends only on the protocol, so the server never carries the mapper, the model or osu!'s libraries.
+- [`TaikoMapper.Agent`](../src/TaikoMapper.Agent) — the helper, a console program (`taikomapper-agent`). It runs the same
+  generation as `generate` ([docs/05](05-generation.md)): `StyleGenerator.GenerateMapset` with the plain-C# model, then
+  `MapsetPackager`. Friends download it from the site (8.3).
+
+## 8.1 Who is who
+
+- **The site's password.** It is for friends: one shared password (stored as a salted hash, `Access__PasswordHash`)
+  signs a browser in for 30 days. Failed attempts are throttled. Without a password the site is open in Development
+  (local testing) and closed everywhere else.
+- **Workspaces.** Each browser gets a random id in a long-lived cookie — its *workspace*. A workspace has its own
+  paired PCs and its own jobs, so friends sharing the password don't see each other's. There are no accounts: another
+  browser is another workspace.
+- **Pairing.** The page asks for a code (`XXXX-XXXX`, single use, 10 minutes). Started with it, the agent trades it
+  for a token of its own, which it keeps in `%APPDATA%/TaikoMapper/agent.json` and sends on every connection. The site
+  keeps only the token's SHA-256 (in `agents.json`), so pairings survive restarts. Wrong codes are throttled. A PC can
+  be forgotten (`DELETE /api/agents/{id}`): its token stops working and its connection is dropped.
+
+## 8.2 A job
+
+1. **The page uploads** the song and the request (`POST /api/jobs`, a form). The site checks it (`.mp3`/`.ogg`/`.wav`,
+   up to 64 MB, 1–10 difficulties of 0.5–15★, the style exists on the PC), needs the PC to be connected, and allows one
+   running job per workspace. It stores the song in the job's folder and sends the agent `Assign`.
+2. **The agent downloads** the song (`GET /api/agent/jobs/{id}/audio`, with its token) and generates. Every step goes
+   back over the hub — downloading, analysing, each difficulty's search attempts with their star ratings, packaging,
+   uploading — and the site forwards it to the workspace's pages, which show it live.
+3. **The agent uploads** the `.osz` (`PUT /api/agent/jobs/{id}/result`) and calls `Finish` with each difficulty's
+   result; the page shows them and offers the download (`GET /api/jobs/{id}/result`, named `Artist - Title.osz`).
+4. If something goes wrong, the agent calls `Fail` with a message for the page. A job that reports nothing for two
+   minutes, or that its PC no longer runs after reconnecting (it restarted), is failed by the site.
+
+Jobs live in memory; their files (song, `.osz`) are deleted an hour after the job started and whenever the site
+restarts. A reload of the page picks the latest job up again (`GET /api/jobs`).
+
+**Why the song goes through the server.** The page and the agent can't talk directly (a website calling a program on
+`localhost` is increasingly blocked by browsers, and the PC is usually behind a router), so the site relays: the
+song goes up, the agent fetches it, and both files are deleted within the hour. The agent only connects *out* to the
+site, so nothing on the PC needs to be reachable from the internet.
+
+**Changes need a header.** Every request that changes something carries `X-Taiko: 1`. Browsers only add custom headers
+to cross-site requests after a CORS check this site never grants, so a page elsewhere can't use a visitor's cookies
+here (on top of `SameSite=Lax` cookies).
+
+## 8.3 The agent your friends run
+
+The site hands out the agent (**Download the agent** on the page) as one self-contained Windows file, published with
+`dotnet publish src/TaikoMapper.Agent -c Release -r win-x64 -p:TorchBackend=none -p:AgentServer=<the site>` and put in
+the site's data folder as `downloads/taikomapper-agent.exe`.
+
+- **One file, ~60 MB.** No .NET install needed. It carries no libtorch (the model runs in plain C#; the build refuses
+  to publish with it) and none of osu!'s game content or graphics/audio/video libraries — the agent only reads, rates
+  and writes beatmaps. Those files were checked unused by generating without them.
+- **Nothing to configure.** The site's address is built in, so the first run (a double-click) only asks for the
+  pairing code. It then remembers the site and its token in `%APPDATA%/TaikoMapper/agent.json`; later runs just
+  connect. Started by a double-click, its window stays open at the end so errors can be read.
+- **The model comes from the site** ([`ModelSync`](../src/TaikoMapper.Agent/ModelSync.cs)): the agent asks the site
+  for its model's version (the SHA-256 of `model.dat` + `model.dat.json`), downloads it into
+  `%LOCALAPPDATA%/TaikoMapper/models` when it changed, checks the download against that version and deletes older
+  copies. It checks again before every job, so a retrained model put on the site is picked up without anyone doing
+  anything. `--model path/to/model.dat` uses a local one instead (`--site-model` goes back).
+- **Finished mapsets open in osu!.** Each `.osz` is kept in `Downloads/TaikoMapper` (never overwriting: "(2)", "(3)"…)
+  and opened with whatever opens `.osz` files — osu!lazer and osu!stable register themselves — which imports it.
+  `--no-import` turns that off (remembered); the page's download still works either way.
+- **Unsigned.** Windows SmartScreen warns the first time (*More info → Run anyway*); the page says so.
+
+## 8.4 Running it locally
+
+```powershell
+dotnet run --project src/TaikoMapper.Web                     # http://localhost:5310, open (Development)
+```
+
+Open the page, press **Get a pairing code**, then in another terminal:
+
+```powershell
+dotnet run --project src/TaikoMapper.Agent -c Release -- --server http://localhost:5310 --pair ABCD-EFGH --model model.dat
+```
+
+(`--model`, because a local site has no model unless you put one in its data folder's `model/`.) Afterwards the agent
+alone reconnects; `TAIKOMAPPER_AGENT_SETTINGS` points its settings file elsewhere, e.g. to run a second agent.
+
+## 8.5 Tests
+
+[`TaikoMapper.Web.Tests`](../tests/TaikoMapper.Web.Tests) runs the site in memory with a fake page and a fake agent
+connected to the real hubs: a job goes from the page to the PC and its `.osz` back; another browser can't download it
+and an unknown PC can't fetch the song; pairing codes work once; forgetting a PC revokes its token; the password, the
+one-job limit, the accepted formats, job expiry and the stale-job rule; the model (and only its files) for paired PCs,
+and the agent download. [`TaikoMapper.Agent.Tests`](../tests/TaikoMapper.Agent.Tests) checks the model cache
+(downloaded once, replaced when retrained, refused when the download doesn't match its version) and that kept mapsets
+never overwrite each other.

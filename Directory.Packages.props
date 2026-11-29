@@ -25,11 +25,24 @@
   </ItemGroup>
 
   <ItemGroup Label="Web">
-    <!-- The agent's connection to the website's hub; same version as the ASP.NET Core runtime. -->
-    <PackageVersion Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.11" />
+    <!-- The agent's connection to the website's hub. 10.0.13+ fixes https://github.com/advisories/GHSA-334f-vvp4-7g6p
+         (in SignalR.Common, which comes with it). -->
+    <PackageVersion Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.15" />
     <!-- The WebAssembly benchmark page (bench/, outside the solution). -->
     <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.11" />
     <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="10.0.11" />
+  </ItemGroup>
+
+  <!-- Packages the osu! ones bring in, pinned (transitive pinning above) to patch releases past known advisories.
+       AutoMapper 13.0.1 (also from osu!) is left: its fixes are only in 15.x, a breaking API change for osu!'s own
+       calls, and its advisories need attacker-built object graphs to be mapped, which nothing here does. -->
+  <ItemGroup Label="Security pins">
+    <!-- https://github.com/advisories/GHSA-382j-8mxh-c7x2, GHSA-hv8m-jj95-wg3x, GHSA-vh6j-jc39-fggf, GHSA-qhrr-8q5h-9q3h and 8 more (fixed in 3.1.7 / 3.1.9). -->
+    <PackageVersion Include="MessagePack" Version="3.1.12" />
+    <!-- https://github.com/advisories/GHSA-f8h2-vmm9-qhj6 (fixed in 10.0.9), GHSA-86xp-94pg-8r6r (fixed in 10.0.13). -->
+    <PackageVersion Include="Microsoft.AspNetCore.SignalR.Protocols.MessagePack" Version="10.0.15" />
+    <!-- https://github.com/advisories/GHSA-v76p-62qx-wwq2, GHSA-j3p4-wp97-rph4, GHSA-j9gm-c75j-xc9q, GHSA-jjfr-hcj7-qf5w and 2 more (fixed in 3.2.0). -->
+    <PackageVersion Include="SixLabors.ImageSharp" Version="3.2.1" />
   </ItemGroup>
 
   <ItemGroup Label="Test">

@@ -28,6 +28,24 @@ public partial class AccessTests
     }
 
     [Test]
+    public async Task Without_a_password_the_site_is_open_on_the_server_too()
+    {
+        using var site = new TestSite(password: null, environment: "Production");
+        using var browser = site.Browser(TestSite.NewWorkspace());
+
+        using var api = await browser.GetAsync(Protocol.Routes.Jobs);
+        using var page = await browser.GetAsync("/");
+        using var login = await browser.GetAsync("/login");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(api.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            Assert.That(page.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            Assert.That(login.StatusCode, Is.EqualTo(HttpStatusCode.Redirect), "nothing to sign in to");
+        });
+    }
+
+    [Test]
     public async Task The_password_opens_the_site()
     {
         using var site = new TestSite(Password);

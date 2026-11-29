@@ -24,9 +24,10 @@ Three projects:
 
 ## 8.1 Who is who
 
-- **The site's password.** It is for friends: one shared password (stored as a salted hash, `Access__PasswordHash`)
-  signs a browser in for 30 days. Failed attempts are throttled. Without a password the site is open in Development
-  (local testing) and closed everywhere else.
+- **No password by default.** The site is open: anyone with the link can use it, but only with a PC of their own
+  running the agent, so it costs the server little. An optional shared password (stored as a salted hash,
+  `Access__PasswordHash`, made by `dotnet TaikoMapper.Web.dll hash-password`) signs a browser in for 30 days, with
+  failed attempts throttled; removing the setting opens the site again.
 - **Workspaces.** Each browser gets a random id in a long-lived cookie — its *workspace*. A workspace has its own
   paired PCs and its own jobs, so friends sharing the password don't see each other's. There are no accounts: another
   browser is another workspace.
@@ -48,8 +49,8 @@ Three projects:
 4. If something goes wrong, the agent calls `Fail` with a message for the page. A job that reports nothing for two
    minutes, or that its PC no longer runs after reconnecting (it restarted), is failed by the site.
 
-Jobs live in memory; their files (song, `.osz`) are deleted an hour after the job started and whenever the site
-restarts. A reload of the page picks the latest job up again (`GET /api/jobs`).
+Jobs live in memory; their files (song, `.osz`) are deleted an hour after the job's last activity (a running job keeps
+reporting, so it is never deleted under its PC) and whenever the site restarts. A reload of the page picks the latest job up again (`GET /api/jobs`).
 
 **Why the song goes through the server.** The page and the agent can't talk directly (a website calling a program on
 `localhost` is increasingly blocked by browsers, and the PC is usually behind a router), so the site relays: the

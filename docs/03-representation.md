@@ -12,8 +12,8 @@ number that puts every supported subdivision on a whole tick: halves, thirds, qu
 eighths, twelfths, sixteenths all divide 48 evenly. So any note the analyzer can place lands exactly on
 a tick — no rounding loss.
 
-A song with one tempo is just ticks `0, 1, 2, …`. With multiple timing segments (drift re-anchors or
-tempo changes), the timeline is built by [`TokenGrid`](../src/TaikoMapper.Ml/Representation/TokenGrid.cs): each segment
+A song with one tempo is just ticks `0, 1, 2, …`. With multiple timing segments (tempo changes, or drift
+re-anchors under a hand-given BPM), the timeline is built by [`TokenGrid`](../src/TaikoMapper.Ml/Representation/TokenGrid.cs): each segment
 contributes a contiguous run of ticks at its own tempo, laid end to end. `TokenGrid` is the single
 place that knows how to convert a global tick index to an absolute time and back, so the tokenizer, the
 feature extractor, and the decoder all agree on the timeline — even across a tempo change.

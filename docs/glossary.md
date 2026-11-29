@@ -25,7 +25,11 @@ form a coarse description of timbre over time, used as model features.
 the beat period and so the tempo.
 
 **Octave error** — mistaking a tempo for half or double its true value (they correlate too). Resolved
-with a tempo prior (and by estimating tempo on a wider-window onset function that averages out sub-beats).
+with a tempo prior (and by estimating tempo on a wider-window onset function that averages out sub-beats);
+a faster octave must correlate better to win, since doubling is the common mistake on real songs.
+
+**Off-beat lock** — an offset half a beat from the true one, when hi-hats or snares outweigh the beat in
+the onset function. Resolved by preferring the phase where the low-band (kick) attacks land.
 
 **BPM refinement** — correcting a coarse tempo estimate by measuring the beat‑phase drift across the whole
 song: a linear drift is exactly a BPM error, and its slope gives a precise correction so the grid stays
@@ -35,10 +39,10 @@ aligned end to end.
 the music.
 
 **Drift** — a slightly-wrong BPM accumulating phase error over a song, so the grid slides out of sync.
-Removed by refining the BPM; re-anchoring the offset is a conservative fallback.
+Removed by refining the BPM; re-anchoring the offset remains only for a BPM given by hand.
 
 **Timing segment / timing point** — a (start time, BPM) region. One osu! uninherited timing point. A
-song may have several (from drift re-anchoring or tempo changes).
+song may have several (from tempo changes, or drift re-anchoring under a hand-given BPM).
 
 **Beat divisor / subdivision** — a simple fraction of a beat (1/1, 1/2, 1/3, 1/4, 1/6, 1/8, 1/12,
 1/16) that notes sit on.

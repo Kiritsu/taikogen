@@ -3,10 +3,10 @@ using Microsoft.AspNetCore.Identity;
 namespace TaikoMapper.Web.Access;
 
 /// <summary>
-/// The site's one shared password (it is for friends), from <c>Access:PasswordHash</c> — made by
+/// The site's optional shared password, from <c>Access:PasswordHash</c> — made by
 /// <c>dotnet TaikoMapper.Web.dll hash-password</c>, so the password itself never sits on the server — or
 /// <c>Access:Password</c>. Stored as a salted PBKDF2 hash (ASP.NET Core Identity's <see cref="PasswordHasher{TUser}"/>).
-/// Without either, the site is open in Development (local testing) and closed everywhere else.
+/// Without either, the site is open: anyone can use it (each visitor still needs their own PC running the agent).
 /// </summary>
 public sealed class AccessPassword
 {
@@ -37,13 +37,13 @@ public sealed class AccessPassword
             _hash = Hash(password);
         }
 
-        IsOpen = _hash is null && environment.IsDevelopment();
+        IsOpen = _hash is null;
     }
 
     /// <summary>A password is set: visitors sign in with it.</summary>
     public bool IsConfigured => _hash is not null;
 
-    /// <summary>No password, in Development: anyone may use the site.</summary>
+    /// <summary>No password: anyone may use the site.</summary>
     public bool IsOpen { get; }
 
     public static string Hash(string password) => Hasher.HashPassword(User, password);

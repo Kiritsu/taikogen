@@ -57,6 +57,26 @@ public sealed class MapFeatureExtractor
     /// at global tick <c>i</c> of <paramref name="grid"/>. Metrical phase is taken in each tick's own
     /// (possibly different-tempo) segment.
     /// </summary>
+    /// <summary>
+    /// Sets the difficulty conditioning (0–1, i.e. stars / 10) of already-extracted rows: the two columns that depend
+    /// on it — <c>target_difficulty</c>, and <c>local_intensity</c> = difficulty × <c>local_density</c> — exactly as
+    /// <see cref="Extract"/> does. Generation re-conditions with this; setting only <c>target_difficulty</c> would leave
+    /// <c>local_intensity</c> at the value of the extraction's difficulty (0), unlike anything seen in training.
+    /// </summary>
+    public static void SetDifficulty(float[][] rows, double difficulty)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        var value = (float)Math.Clamp(difficulty, 0.0, 1.0);
+        foreach (var row in rows)
+            SetDifficulty(row, value);
+    }
+
+    private static void SetDifficulty(float[] row, float difficulty)
+    {
+        row[7] = difficulty;              // target_difficulty
+        row[8] = difficulty * row[1];     // local_intensity = difficulty × local_density
+    }
+
     internal float[][] Extract(TokenGrid grid, IReadOnlyList<QuantizedOnset> onsets, OnsetEnvelope envelope, double targetStars)
     {
         ArgumentNullException.ThrowIfNull(grid);
@@ -106,8 +126,7 @@ public sealed class MapFeatureExtractor
             row[4] = (float)Math.Cos(2 * Math.PI * tickInBeat);
             row[5] = (float)Math.Sin(2 * Math.PI * beatInBar);
             row[6] = (float)Math.Cos(2 * Math.PI * beatInBar);
-            row[7] = (float)difficulty;
-            row[8] = (float)(difficulty * densityNorm); // local_intensity: ease off where the song is calm
+            SetDifficulty(row, (float)difficulty); // target_difficulty + local_intensity (ease off where the song is calm)
 
             var frame = (timeMs / 1000.0 * envelope.SampleRate - envelope.FrameSize / 2.0) / envelope.HopSize;
             for (var b = 0; b < SpectralBands; b++)

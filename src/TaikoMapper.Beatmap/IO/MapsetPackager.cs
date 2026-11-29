@@ -21,6 +21,7 @@ public static class MapsetPackager
     {
         ArgumentException.ThrowIfNullOrEmpty(oszPath);
         ArgumentException.ThrowIfNullOrEmpty(audioPath);
+        FileNamesOf(metadata, difficulties); // checks the names before an existing output file is overwritten
 
         using var audio = File.OpenRead(audioPath);
         using var output = File.Create(oszPath);
@@ -36,15 +37,7 @@ public static class MapsetPackager
     {
         ArgumentNullException.ThrowIfNull(destination);
         ArgumentNullException.ThrowIfNull(audio);
-        ArgumentNullException.ThrowIfNull(metadata);
-        ArgumentNullException.ThrowIfNull(difficulties);
-        if (difficulties.Count == 0)
-            throw new ArgumentException("A mapset needs at least one difficulty.", nameof(difficulties));
-
-        var fileNames = difficulties.Select(d => OsuFileName(metadata, d.Name)).ToArray();
-        var clash = fileNames.GroupBy(n => n, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
-        if (clash is not null)
-            throw new ArgumentException($"Two difficulties would both be written as '{clash.Key}'; give them different names.", nameof(difficulties));
+        var fileNames = FileNamesOf(metadata, difficulties);
 
         var audioFileName = "audio" + (string.IsNullOrEmpty(audioExtension) || audioExtension.StartsWith('.') ? audioExtension : "." + audioExtension);
 
@@ -60,6 +53,21 @@ public static class MapsetPackager
             using var writer = new StreamWriter(zip.CreateEntry(fileNames[i]).Open());
             writer.Write(BeatmapIo.Encode(beatmap));
         }
+    }
+
+    /// <summary>Each difficulty's .osu file name; throws when there are none or two would get the same name.</summary>
+    private static string[] FileNamesOf(MapsetMetadata metadata, IReadOnlyList<MapsetDifficulty> difficulties)
+    {
+        ArgumentNullException.ThrowIfNull(metadata);
+        ArgumentNullException.ThrowIfNull(difficulties);
+        if (difficulties.Count == 0)
+            throw new ArgumentException("A mapset needs at least one difficulty.", nameof(difficulties));
+
+        var fileNames = difficulties.Select(d => OsuFileName(metadata, d.Name)).ToArray();
+        var clash = fileNames.GroupBy(n => n, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
+        if (clash is not null)
+            throw new ArgumentException($"Two difficulties would both be written as '{clash.Key}'; give them different names.", nameof(difficulties));
+        return fileNames;
     }
 
     /// <summary>The usual osu! file name of a difficulty: "Artist - Title (Creator) [Difficulty].osu".</summary>

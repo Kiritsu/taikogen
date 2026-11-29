@@ -102,8 +102,9 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 
 var app = builder.Build();
 
-if (!access.IsConfigured && !access.IsOpen)
-    app.Logger.LogWarning("No Access__PasswordHash (or Access__Password) is set: nobody can sign in.");
+app.Logger.LogInformation(access.IsOpen
+    ? "No Access__PasswordHash is set: the site is open to everyone."
+    : "Access__PasswordHash is set: visitors sign in with the site's password.");
 
 app.UseForwardedHeaders();
 app.UseStaticFiles();

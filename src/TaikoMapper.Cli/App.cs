@@ -203,7 +203,7 @@ internal static class App
 
     private static int RunTimingEval(string[] args)
     {
-        var parsed = new ArgParser(args, ValueOptions("--jobs"));
+        var parsed = new ArgParser(args, ValueOptions("--jobs", "--sample"));
         var folder = parsed.FirstPositional();
         if (folder is null)
             return Error("timing-eval requires a folder of taiko maps + audio.");
@@ -211,17 +211,35 @@ internal static class App
             return Error($"folder not found: {folder}");
 
         var results = new TimingEvaluator()
-            .Evaluate(folder, line => Console.WriteLine("  " + line), parsed.GetInt("--jobs"));
+            .Evaluate(folder, line => Console.WriteLine("  " + line), parsed.GetInt("--jobs"), parsed.GetInt("--sample"));
         if (results.Count == 0)
             return Error("no taiko maps with audio found.");
 
         var offsetErrors = results.Select(r => r.OffsetPhaseErrorMs).OrderBy(x => x).ToArray();
         var segments = results.Select(r => r.DetectedSegments).OrderBy(x => x).ToArray();
+        var offBeat = results.Count(r => r.OffsetPhaseErrorMs > 60_000.0 / r.HumanBpm * 3 / 8); // locked near half a beat
 
         Console.WriteLine($"timing-eval: {results.Count} maps");
-        Console.WriteLine($"  offset phase error : median {offsetErrors[offsetErrors.Length / 2]:F0} ms  mean {offsetErrors.Average():F0} ms  (<=20 ms: {results.Count(r => r.OffsetPhaseErrorMs <= 20)}/{results.Count})");
+        Console.WriteLine($"  offset phase error : median {offsetErrors[offsetErrors.Length / 2]:F0} ms  mean {offsetErrors.Average():F0} ms  (<=20 ms: {results.Count(r => r.OffsetPhaseErrorMs <= 20)}/{results.Count}; ~half a beat off: {offBeat})");
+        foreach (var format in results.GroupBy(r => r.AudioFormat).OrderByDescending(g => g.Count()))
+        {
+            var signed = format.Where(r => r.OffsetPhaseErrorMs <= 60).Select(r => r.SignedOffsetErrorMs).OrderBy(x => x).ToArray();
+            if (signed.Length > 0)
+                Console.WriteLine($"    {format.Key,-5} {format.Count(),6} maps: signed error (|err| <= 60 ms) median {signed[signed.Length / 2]:+0;-0;0} ms  (+ = our grid late)");
+        }
         Console.WriteLine($"  detected segments  : median {segments[segments.Length / 2]}  (==1: {results.Count(r => r.DetectedSegments == 1)}/{results.Count}; human ==1: {results.Count(r => r.HumanTimingPoints == 1)}/{results.Count})");
         Console.WriteLine($"  BPM (octave-aware) : {results.Count(r => OctaveClose(r.DetectedBpm, r.HumanBpm))}/{results.Count} within 2 BPM");
+        Console.WriteLine($"  BPM exact          : same {results.Count(r => Math.Abs(r.DetectedBpm - r.HumanBpm) <= 2)}  doubled {results.Count(r => Math.Abs(r.DetectedBpm - 2 * r.HumanBpm) <= 2)}  halved {results.Count(r => Math.Abs(r.DetectedBpm - r.HumanBpm / 2) <= 2)}  (of {results.Count})");
+
+        // The fully automatic path generation uses: refined BPM, offset at that BPM, tempo-change splits.
+        var autoTimed = results.Where(r => !double.IsNaN(r.AutoOffsetErrorMs)).ToList();
+        var single = results.Where(r => r.HumanTimingPoints == 1).ToList();
+        var multi = results.Where(r => r.HumanTimingPoints > 1).ToList();
+        Console.WriteLine("  automatic (as generation runs it):");
+        Console.WriteLine($"    BPM within 0.1 of the map's: {results.Count(r => Math.Abs(r.AutoBpm - r.HumanBpm) <= 0.1)}  within 0.5: {results.Count(r => Math.Abs(r.AutoBpm - r.HumanBpm) <= 0.5)}  octave-aware within 2: {results.Count(r => OctaveClose(r.AutoBpm, r.HumanBpm))}  (of {results.Count})");
+        Console.WriteLine($"    offset <= 20 ms: {autoTimed.Count(r => r.AutoOffsetErrorMs <= 20)}/{autoTimed.Count} maps where its BPM is the map's or half");
+        Console.WriteLine($"    one-timing-point maps split anyway: {single.Count(r => r.AutoSegments > 1)}/{single.Count};  multi-point maps given one: {multi.Count(r => r.AutoSegments == 1)}/{multi.Count}");
+        Console.WriteLine($"    map's beats on our grid (±20 ms, whole song): mean {results.Average(r => r.AutoBeatAgreement):P1};  maps with >= 90%: {results.Count(r => r.AutoBeatAgreement >= 0.9)}/{results.Count}");
         return 0;
     }
 
@@ -450,16 +468,18 @@ internal static class App
                   candidates and an onset-envelope summary; --dump-grid prints the quantized
                   rhythm grid; --export writes the grid to JSON.
 
-              timing-eval <folder> [--jobs <n>]
+              timing-eval <folder> [--jobs <n>] [--sample <n>]
                   Score automatic timing against a folder of maps' human timing points:
                   offset-phase error, detected vs map BPM, detected vs human segment counts.
+                  The folder can hold .osz files (read in place) and/or extracted sets.
 
               difficulty <map.osu>
                   Print the official osu!taiko star rating for a beatmap.
 
             ML author-style model:
               dataset build <folder> --out <dir> [--ticks <n>] [--jobs <n>]
-                  Build a training corpus from a folder of taiko beatmaps (.osu + audio):
+                  Build a training corpus from a folder of taiko beatmaps (.osz files, read in
+                  place, and/or extracted sets with their audio):
                   tokens + per-tick features (incl. spectral bands) + metadata per map. Runs in
                   parallel (--jobs, default = CPU cores) and caches each song's audio analysis.
 

@@ -23,8 +23,8 @@ public sealed class LoginModel(AccessPassword access, LoginThrottle throttle) : 
 
     public async Task<IActionResult> OnPostAsync()
     {
-        if (!access.IsConfigured)
-            return Page();
+        if (access.IsOpen)
+            return Redirect("/");
 
         if (throttle.Blocked(HttpContext) is { } wait)
         {

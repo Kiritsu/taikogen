@@ -14,8 +14,9 @@ WAV is read with NAudio, MP3 with NLayer, Ogg with NVorbis.
 
 One subtlety matters for timing: MP3 and Ogg encoders prepend a small amount of silent **decoder
 padding**, so a naively decoded compressed file is a few tens of milliseconds late relative to what
-osu! plays. The decoder trims a fixed compressed-format delay so detected onsets line up with the
-game; WAV and synthetic signals are untouched.
+osu! plays. The decoder trims a fixed delay per format (46 ms for MP3, 23 ms for Ogg, measured against
+human-timed osu! maps with `timing-eval`) so detected onsets line up with the game; WAV and synthetic
+signals are untouched.
 
 The result is a [`MonoAudio`](../src/TaikoMapper.Audio/Decoding/MonoAudio.cs) — samples plus a sample rate.
 
@@ -51,13 +52,24 @@ and report double (or quadruple) the true BPM.
 
 The catch is **octave ambiguity**: a 120 BPM track also correlates at 60 and 240. To resolve it,
 [`TempoEstimator`](../src/TaikoMapper.Audio/Timing/TempoEstimator.cs) weights candidates by a broad log-Gaussian
-**prior** centered on typical osu! tempos, so a sensible octave wins without hard-coding one value.
+**prior** centered on typical osu! tempos, so a sensible octave wins without hard-coding one value. A
+faster octave (2× or 3×) then replaces the pick only if it correlates *better*: eighth-note hi-hats make
+the double tempo correlate almost as well as the beat, and accepting "almost as well" doubled a quarter
+of real osu! songs. Ties go to the slower tempo, so a bare click track at 255 BPM may read as 127.5 —
+the same pulse with eighth notes.
 
 **Refining the BPM.** Autocorrelation only pins the tempo to ~1 BPM — but even half a BPM off drifts the
 grid by hundreds of milliseconds over a few minutes. So the tempo is then *refined*: the analyzer measures
 how the beat **phase** drifts across the whole song, and a linear drift is precisely a BPM error (its
 slope gives the exact correction). Using the whole track as the baseline makes this far more accurate than
-the autocorrelation lag — the grid stays aligned end to end instead of only near the start.
+the autocorrelation lag — the grid stays aligned end to end instead of only near the start. The phase is
+followed modulo **half a beat**, so a section where the off-beat briefly folds stronger than the beat is
+not mistaken for drift.
+
+**Whole-number BPMs.** Nine osu! songs in ten have a whole-number BPM (producers set one in their DAW), and
+the refinement lands within a few tenths of it. A refined BPM within 0.3 of a whole number is taken as that
+number: on a 500-set sample this made four times as many songs exactly right, and a tenth of a BPM is already
+a quarter-beat slip over three minutes.
 
 ## 2.4 Automatic timing
 
@@ -67,19 +79,27 @@ of **timing segments** (each a start time + BPM, i.e. one osu! timing point) in 
 
 **Tier 1 — offset and drift.** The precise offset is the beat *phase* that best aligns the onset
 function to a grid at the detected tempo (a comb fold over one beat, refined to sub-frame resolution).
-Because the BPM is refined precisely (§2.3), the grid no longer slides — a constant-tempo song is usually
-**one segment** for its whole length. As a safety net for genuine residual drift, the analyzer still
-tracks the phase in sliding windows and can emit a **re-anchoring segment** (same BPM, corrected offset),
-but only when the drift grows *well* past tolerance. This is deliberately conservative: with an accurate
-BPM there is little to correct, and an over-eager re-anchor can be fooled by a locally-ambiguous section
-(syncopation, a breakdown) into shifting a stretch of the map onto the wrong phase.
+The fold can lock onto the **off-beat** — half a beat away — when hi-hats or snares dominate the onset
+function, so the analyzer also compares the low-band (kick) attacks on both phases and moves to the
+off-beat one when it carries clearly more of them: the beat is where the kick lands.
+Because the BPM is refined precisely (§2.3), the grid no longer slides — a constant-tempo song is **one
+segment** for its whole length. Only when the BPM is given by hand (`--bpm`, which is used exactly as given)
+does the analyzer also track the phase in sliding windows and emit a **re-anchoring segment** (same BPM,
+corrected offset) once the drift grows well past tolerance. On the automatic path these re-anchors were
+measured to do more harm than good: with a refined BPM there is no drift left, and a locally ambiguous
+section (syncopation, a breakdown) could fool the tracker into shifting a stretch of the map onto the wrong
+phase.
 
 **Tier 2 — tempo changes.** Some songs genuinely change tempo. The analyzer estimates the tempo in
 large sliding windows and looks for a sustained shift. The trap is that dense sections make a window's
 estimate lock onto a simple *metrical ratio* of the true tempo (×½, ×4⁄3, ×2…) — a false alarm. So any
 window whose tempo is close to such a ratio of the song's dominant tempo is treated as the same tempo;
-only a genuinely different, sustained value opens a new region. The result is conservative by design:
-constant-tempo songs stay one tempo.
+only a genuinely different value, sustained over three windows, opens a new region. A region's tempo is the
+**median** of its windows, not the mean, so a stray window that never became a change can't pull it off.
+The result is conservative by design: constant-tempo songs stay one tempo.
+
+How well all this works is measured, not guessed: `timing-eval` reports the share of a map's own beats,
+over the whole song, that land within 20 ms of the automatic grid.
 
 Manual `--bpm`/`--offset` always override detection — fully automatic timing is the hardest part of the
 whole system and will be wrong on some tracks. The [`timing-eval`](06-cli.md) command scores the

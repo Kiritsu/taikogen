@@ -28,6 +28,9 @@ public sealed class JobRunner(HttpClient http, Action<string> log)
     {
         ArgumentNullException.ThrowIfNull(assignment);
         ArgumentNullException.ThrowIfNull(model);
+        // The id names a folder that is deleted afterwards: only the site's own format (32 hex digits) is accepted.
+        if (assignment.JobId is not { Length: 32 } jobId || !jobId.All(char.IsAsciiHexDigitLower))
+            throw new InvalidOperationException("The website sent a job with an invalid id.");
         var request = assignment.Request;
         if (JobLimits.Problem(request) is { } problem)
             throw new InvalidOperationException(problem);
@@ -38,7 +41,10 @@ public sealed class JobRunner(HttpClient http, Action<string> log)
         if (request.Author is { } author && !model.Config.Authors.TryGetValue(author, out authorId))
             throw new InvalidOperationException($"This PC's model has no mapper named '{author}'.");
 
-        var folder = Path.Combine(Path.GetTempPath(), "taikomapper-agent", assignment.JobId);
+        var root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "taikomapper-agent"));
+        var folder = Path.GetFullPath(Path.Combine(root, jobId));
+        if (!folder.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The website sent a job with an invalid id.");
         Directory.CreateDirectory(folder);
         var clock = Stopwatch.StartNew();
         try
@@ -50,7 +56,8 @@ public sealed class JobRunner(HttpClient http, Action<string> log)
             var difficulties = request.Difficulties.Select(d => new DifficultyRequest(d.Stars, d.Name)).ToList();
             var options = new GenerationOptions(Temperature: request.Temperature, Seed: request.Seed);
             var results = await Task.Run(
-                () => new StyleGenerator().GenerateMapset(audioPath, model.Runtime, model.Config, authorId, difficulties, options, p => report(ToProgress(assignment.JobId, p))),
+                () => new StyleGenerator().GenerateMapset(
+                    audioPath, model.Runtime, model.Config, authorId, difficulties, options, p => report(ToProgress(assignment.JobId, p)), cancellationToken),
                 cancellationToken);
 
             report(new JobProgress(assignment.JobId, JobStage.Packaging));
@@ -64,9 +71,7 @@ public sealed class JobRunner(HttpClient http, Action<string> log)
             foreach (var r in results)
                 log($"  {r.Name,-14} {r.TargetStars,5:F2}★ → {r.StarRating,5:F2}★  {r.Chart.NoteCount,5} notes{(r.IsThinned ? "  (thinned)" : "")}");
 
-            var kept = keepIn is null
-                ? null
-                : OsuImport.Keep(oszPath, keepIn, MapsetPackager.Sanitize($"{request.Artist} - {request.Title}.osz"));
+            var kept = keepIn is null ? null : KeepCopy(oszPath, keepIn, request);
             var result = new JobResult(
                 assignment.JobId,
                 [.. results.Select(r => new DifficultyResult(r.Name, r.TargetStars, r.StarRating, r.Chart.NoteCount, r.IsThinned))],
@@ -83,6 +88,27 @@ public sealed class JobRunner(HttpClient http, Action<string> log)
             {
                 // Best effort: the OS cleans the temp folder eventually.
             }
+        }
+    }
+
+    /// <summary>
+    /// Keeps a copy of the uploaded .osz as "Artist - Title.osz" (the name capped well under the 255-character limit).
+    /// Best effort: the mapset is already on the site, so a failure here is logged, not a failed job.
+    /// </summary>
+    private string? KeepCopy(string oszPath, string folder, JobRequest request)
+    {
+        const int maxNameLength = 120;
+        var name = MapsetPackager.Sanitize($"{request.Artist} - {request.Title}");
+        if (name.Length > maxNameLength)
+            name = name[..maxNameLength].TrimEnd();
+        try
+        {
+            return OsuImport.Keep(oszPath, folder, name + ".osz");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log($"Couldn't keep a copy in {folder}: {ex.Message}");
+            return null;
         }
     }
 

@@ -34,8 +34,12 @@ public sealed class AgentHub(AgentRegistry agents, JobStore jobs, IHubContext<Br
         agents.Hello(Context.ConnectionId, info);
         logger.LogInformation("Agent {Agent} ({Name}, {Version}) connected.", AgentId, info.Name, info.Version);
 
-        // A job this PC had but isn't running any more (it restarted) will never finish.
-        if (jobs.ActiveFor(WorkspaceId) is { } job && job.AgentId == AgentId && job.Id != runningJobId)
+        // A job this PC had but isn't running any more (it restarted) will never finish; nor will one that went silent
+        // (failed by the sweep). The pages hear about both.
+        var active = jobs.ActiveFor(WorkspaceId, out var silent);
+        foreach (var stale in silent)
+            await browsers.Clients.Group(WorkspaceId).SendAsync(Protocol.ToBrowser.Failed, stale.Id, stale.Error);
+        if (active is { } job && job.AgentId == AgentId && job.Id != runningJobId)
             await FailAsync(job, "Your PC restarted during this job.");
 
         await SendStatusAsync();

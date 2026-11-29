@@ -165,7 +165,8 @@
             tags: $('tags').value.trim(),
             difficulties: difficulties(),
             author: $('author').value || null,
-            seed: Number($('seed').value) || 0,
+            // The site takes a 32-bit integer seed: round and clamp whatever was typed.
+            seed: Math.max(-2147483648, Math.min(2147483647, Math.round(Number($('seed').value) || 0))),
             temperature: Number($('temperature').value) || 0.8,
         };
         if (!request.title || !request.artist || !request.creator)

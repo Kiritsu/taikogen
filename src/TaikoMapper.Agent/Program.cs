@@ -50,13 +50,13 @@ static async Task<int> RunAgentAsync(string[] args)
     }
 
     var settingsPath = AgentSettings.DefaultPath;
-    var settings = AgentSettings.Load(settingsPath);
     var name = options.Name ?? Environment.MachineName;
     var version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.0.0";
     Console.WriteLine($"TaikoMapper agent {version}");
 
     try
     {
+        var settings = AgentSettings.Load(settingsPath);
         if (options.Model is not null)
             settings.ModelPath = Path.GetFullPath(options.Model);
         if (options.SiteModel)
@@ -79,10 +79,43 @@ static async Task<int> RunAgentAsync(string[] args)
 
         return await ServeAsync(settings, http, name, version);
     }
-    catch (Exception ex) when (ex is ArgumentException or HttpRequestException or InvalidOperationException or InvalidDataException or IOException)
+    catch (Exception ex)
     {
+        // Whatever went wrong, say it: a double-clicked window must not vanish without the reason.
         Console.Error.WriteLine($"error: {ex.Message}");
         return 1;
+    }
+}
+
+// The website may be restarting (an update) or the network down: wait for it rather than quit.
+static async Task<T> WhileUnreachableAsync<T>(Func<Task<T>> action, CancellationToken stop)
+{
+    var delay = TimeSpan.FromSeconds(2);
+    while (true)
+    {
+        try
+        {
+            return await action();
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode is null || (int)ex.StatusCode >= 500)
+        {
+            Console.WriteLine($"Can't reach the website ({ex.Message}); retrying in {delay.TotalSeconds:F0} s…");
+            await Task.Delay(delay, stop);
+            delay = TimeSpan.FromSeconds(Math.Min(30, delay.TotalSeconds * 2));
+        }
+    }
+}
+
+// Progress is only informative: while the hub reconnects, a step is dropped rather than failing the job.
+static void ReportProgress(HubConnection hub, JobProgress progress)
+{
+    try
+    {
+        hub.SendAsync(Protocol.FromAgent.Progress, progress).GetAwaiter().GetResult();
+    }
+    catch (Exception)
+    {
+        // dropped: the next step (or the final result) still gets through once reconnected
     }
 }
 
@@ -117,8 +150,14 @@ static async Task EnsurePairedAsync(AgentSettings settings, HttpClient http, str
         if (settings.Token is not null)
         {
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", settings.Token);
-            using var probe = await http.GetAsync(Protocol.Routes.Model);
-            if (probe.StatusCode != HttpStatusCode.Unauthorized)
+            var status = await WhileUnreachableAsync(async () =>
+            {
+                using var probe = await http.GetAsync(Protocol.Routes.Model);
+                return (int)probe.StatusCode >= 500
+                    ? throw new HttpRequestException($"The website answered {(int)probe.StatusCode}.", null, probe.StatusCode)
+                    : probe.StatusCode;
+            }, CancellationToken.None);
+            if (status != HttpStatusCode.Unauthorized)
                 return;
             Console.WriteLine("The website doesn't know this PC (any more): it needs a new pairing code.");
             settings.Token = null;
@@ -166,10 +205,11 @@ static async Task<int> ServeAsync(AgentSettings settings, HttpClient http, strin
     Console.CancelKeyPress += (_, e) =>
     {
         e.Cancel = true;
+        Console.WriteLine("Stopping…");
         stop.Cancel();
     };
 
-    var model = await LoadModelAsync(settings, http, null, stop.Token);
+    var model = await WhileUnreachableAsync(() => LoadModelAsync(settings, http, null, stop.Token), stop.Token);
     AgentInfo Info() => new(Protocol.Version, name, version, model.Label, [.. model.Config.Authors.Keys]);
 
     var hub = new HubConnectionBuilder()
@@ -191,6 +231,20 @@ static async Task<int> ServeAsync(AgentSettings settings, HttpClient http, strin
     {
         Console.WriteLine("Reconnected.");
         await hub.InvokeAsync(Protocol.FromAgent.Hello, Info(), running);
+    };
+    // Reconnection only gives up when the website no longer knows this PC (RetryForever).
+    var forgotten = false;
+    hub.Closed += error =>
+    {
+        if (!stop.IsCancellationRequested)
+        {
+            forgotten = true;
+            Console.Error.WriteLine(error is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized }
+                ? "error: the website doesn't know this PC any more: run the agent again to pair it."
+                : $"error: lost the website ({error?.Message}).");
+            stop.Cancel();
+        }
+        return Task.CompletedTask;
     };
 
     if (!await ConnectAsync(hub, stop.Token))
@@ -220,12 +274,12 @@ static async Task<int> ServeAsync(AgentSettings settings, HttpClient http, strin
                 var outcome = await runner.RunAsync(
                     assignment,
                     model,
-                    progress => hub.SendAsync(Protocol.FromAgent.Progress, progress).GetAwaiter().GetResult(),
+                    progress => ReportProgress(hub, progress),
                     OsuImport.DefaultFolder,
                     stop.Token);
                 await hub.InvokeAsync(Protocol.FromAgent.Finish, outcome.Result, stop.Token);
 
-                Console.WriteLine($"Done in {outcome.Result.Seconds:F1} s. Saved to {outcome.KeptOsz}");
+                Console.WriteLine($"Done in {outcome.Result.Seconds:F1} s." + (outcome.KeptOsz is { } saved ? $" Saved to {saved}" : ""));
                 if (settings.ImportIntoOsu && outcome.KeptOsz is { } kept)
                 {
                     Console.WriteLine(OsuImport.Open(kept)
@@ -233,14 +287,15 @@ static async Task<int> ServeAsync(AgentSettings settings, HttpClient http, strin
                         : "Nothing on this PC opens .osz files: import it from osu! (or turn this off with --no-import).");
                 }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            // Only Ctrl+C stops the agent: a timeout or a dropped connection (also cancellations) just fails this job.
+            catch (Exception ex) when (!stop.IsCancellationRequested)
             {
                 Console.Error.WriteLine($"The job failed: {ex.Message}");
                 try
                 {
                     await hub.InvokeAsync(Protocol.FromAgent.Fail, assignment.JobId, ex.Message, stop.Token);
                 }
-                catch (Exception notSent) when (notSent is not OperationCanceledException)
+                catch (Exception) when (!stop.IsCancellationRequested)
                 {
                     // The website is unreachable: it fails the job by itself once it hears nothing more.
                 }
@@ -258,7 +313,7 @@ static async Task<int> ServeAsync(AgentSettings settings, HttpClient http, strin
 
     await hub.DisposeAsync();
     Console.WriteLine("Stopped.");
-    return 0;
+    return forgotten ? 1 : 0;
 }
 
 // The first connection: retried until it works (the website may be restarting).
@@ -338,11 +393,16 @@ internal sealed record AgentOptions(string? Server, string? Pair, string? Model,
     }
 }
 
-/// <summary>Reconnects forever: every few seconds at first, then every 30 s.</summary>
+/// <summary>
+/// Reconnects forever — every few seconds at first, then every 30 s — unless the website answers 401: it no longer knows
+/// this PC (forgotten on the page), and retrying can't help.
+/// </summary>
 internal sealed class RetryForever : IRetryPolicy
 {
     public TimeSpan? NextRetryDelay(RetryContext retryContext) =>
-        TimeSpan.FromSeconds(Math.Min(30, 2 * (retryContext.PreviousRetryCount + 1)));
+        retryContext.RetryReason is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized }
+            ? null
+            : TimeSpan.FromSeconds(Math.Min(30, 2 * (retryContext.PreviousRetryCount + 1)));
 }
 
 /// <summary>Whether this program has the console window to itself — i.e. it was started by a double-click.</summary>

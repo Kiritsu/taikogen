@@ -26,7 +26,6 @@ namespace TaikoMapper.Ml.Inference;
 /// </remarks>
 public sealed class StyleGenerator
 {
-    private static readonly int DifficultyIndex = Array.IndexOf(MapFeatureExtractor.FeatureNames, "target_difficulty");
     private static readonly int OnsetStrengthIndex = Array.IndexOf(MapFeatureExtractor.FeatureNames, "onset_strength");
 
     private readonly Func<TaikoChart, double> _rate;
@@ -43,7 +42,7 @@ public sealed class StyleGenerator
     /// <summary>
     /// Generates a mapset: one difficulty-targeted chart per request, in order. The audio is analysed once,
     /// so every difficulty shares its timing. <paramref name="authorId"/> &lt; 0 means no author: the generic
-    /// style (the mean of every learned author).
+    /// style (the mean of every learned author). <paramref name="cancellationToken"/> is checked between attempts.
     /// </summary>
     public IReadOnlyList<GeneratedDifficulty> GenerateMapset(
         string audioPath,
@@ -52,7 +51,8 @@ public sealed class StyleGenerator
         int authorId,
         IReadOnlyList<DifficultyRequest> difficulties,
         GenerationOptions? options = null,
-        Action<GenerationProgress>? progress = null)
+        Action<GenerationProgress>? progress = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(audioPath);
         ArgumentNullException.ThrowIfNull(model);
@@ -71,6 +71,7 @@ public sealed class StyleGenerator
 
         progress?.Invoke(new GenerationProgress(GenerationStage.Analyzing, -1, count, null, 0, 0.0));
         var song = Analyze(audioPath, config, options.Bpm, options.Offset);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var decoder = model.CreateDecoder(authorId < 0 ? model.GenericStyleVector() : model.StyleVector(authorId));
         var authorName = authorId < 0
@@ -112,6 +113,7 @@ public sealed class StyleGenerator
             var attempt = 0;
             double Try(double conditioning, double minGapMs, int maxNotes = int.MaxValue)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var stars = Rate(conditioning, minGapMs, maxNotes).Stars;
                 progress?.Invoke(new GenerationProgress(GenerationStage.Attempt, index, count, names[index], ++attempt, stars));
                 return stars;
@@ -241,9 +243,7 @@ public sealed class StyleGenerator
     /// <summary>Decodes the song at one conditioning value and applies the playability guards.</summary>
     private TaikoToken[] DecodeTokens(SongAnalysis song, StyleDecoder decoder, double conditioning, GenerationOptions options)
     {
-        var difficulty = (float)Math.Clamp(conditioning, 0.0, 1.0);
-        foreach (var row in song.Features)
-            row[DifficultyIndex] = difficulty;
+        MapFeatureExtractor.SetDifficulty(song.Features, conditioning);
 
         var ids = decoder.Decode(song.Features, options.Temperature, options.Seed);
         var tokens = new TaikoToken[ids.Length];

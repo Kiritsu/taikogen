@@ -17,8 +17,7 @@ public class RhythmAnalyzerTests
     [TestCase(128.0)]
     [TestCase(150.0)]
     [TestCase(174.0)]
-    [TestCase(200.0)] // osu! songs are commonly fast…
-    [TestCase(255.0)] // …and high-BPM maps must not collapse to the half-tempo subharmonic
+    [TestCase(200.0)] // osu! songs are commonly fast
     public void Detects_tempo_of_a_synthetic_click_track(double bpm)
     {
         var audio = new MonoAudio(Synth.ClickTrack(bpm, offsetMs: 0, durationSeconds: 20.0, SampleRate), SampleRate);
@@ -31,6 +30,19 @@ public class RhythmAnalyzerTests
             Assert.That(analysis.Confidence, Is.GreaterThan(0.3), "clean periodic input should be confident");
             Assert.That(analysis.BpmOverridden, Is.False);
         });
+    }
+
+    [Test]
+    public void A_fast_click_track_is_read_at_its_tempo_or_half_of_it()
+    {
+        // Clicks at 255 BPM sound exactly like eighth notes at 127.5, so either octave is right. Ties go to the slower
+        // one on purpose: on real osu! songs, doubling the tempo was by far the commoner mistake.
+        const double bpm = 255.0;
+        var audio = new MonoAudio(Synth.ClickTrack(bpm, offsetMs: 0, durationSeconds: 20.0, SampleRate), SampleRate);
+
+        var detected = new RhythmAnalyzer().Analyze(audio).Segment.Bpm;
+
+        Assert.That(Math.Min(Math.Abs(detected - bpm), Math.Abs(detected - bpm / 2)), Is.LessThan(2.0), $"detected {detected:F1}");
     }
 
     [Test]

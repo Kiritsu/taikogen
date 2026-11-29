@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.SignalR;
 using TaikoMapper.Remote;
 using TaikoMapper.Web.Access;
 using TaikoMapper.Web.Agents;
+using TaikoMapper.Web.Browser;
 
 namespace TaikoMapper.Web.Jobs;
 
@@ -72,7 +73,7 @@ public static class JobEndpoints
     }
 
     private static async Task<IResult> StartAsync(
-        HttpContext http, JobStore jobs, AgentRegistry agents, IHubContext<AgentHub> agentHub, CancellationToken cancellationToken)
+        HttpContext http, JobStore jobs, AgentRegistry agents, IHubContext<AgentHub> agentHub, IHubContext<BrowserHub> browsers, CancellationToken cancellationToken)
     {
         var workspace = Workspace.Of(http);
         if (!http.Request.HasFormContentType)
@@ -105,16 +106,28 @@ public static class JobEndpoints
             return Conflict("Your PC isn't connected: start the agent on it first.");
         if (request.Author is { } author && !info.Authors.Contains(author))
             return BadRequest($"The model on your PC has no mapper named '{author}'.");
-        if (jobs.ActiveFor(workspace) is not null)
+        // Reserved atomically (two tabs can't both start one); jobs that went silent are failed, and their pages told.
+        var job = jobs.Reserve(workspace, request, extension, out var silent);
+        foreach (var stale in silent)
+            await browsers.Clients.Group(workspace).SendAsync(Protocol.ToBrowser.Failed, stale.Id, stale.Error, CancellationToken.None);
+        if (job is null)
             return Conflict("A mapset is already being generated: wait for it to finish.");
 
-        Job job;
-        await using (var stream = audio.OpenReadStream())
-            job = await jobs.CreateAsync(workspace, request, stream, extension, cancellationToken);
+        try
+        {
+            await using var stream = audio.OpenReadStream();
+            await jobs.SaveAudioAsync(job, stream, cancellationToken);
+        }
+        catch (Exception)
+        {
+            jobs.Fail(job, "The song's upload didn't finish.");
+            throw;
+        }
         jobs.Assigned(job, agent.AgentId);
 
+        // Not the request's token: once the song is saved, the job must reach the PC even if the page went away.
         await agentHub.Clients.Client(agent.ConnectionId)
-            .SendAsync(Protocol.ToAgent.Assign, new JobAssignment(job.Id, request, job.AudioExtension), cancellationToken);
+            .SendAsync(Protocol.ToAgent.Assign, new JobAssignment(job.Id, request, job.AudioExtension), CancellationToken.None);
         return Results.Ok(new Started(job.Id));
     }
 

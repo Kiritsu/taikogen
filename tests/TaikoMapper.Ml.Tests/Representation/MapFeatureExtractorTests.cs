@@ -77,6 +77,20 @@ public class MapFeatureExtractorTests
     }
 
     [Test]
+    public void Re_conditioning_gives_the_features_training_saw_at_that_difficulty()
+    {
+        // Generation extracts once (difficulty 0) then re-conditions per attempt; training extracts at the map's
+        // difficulty. Both must give the same rows — local_intensity included, not just target_difficulty.
+        var onsets = Onsets(24);
+        var trained = new MapFeatureExtractor().Extract(Segment, onsets, FlatEnvelope(), 48, 192, targetStars: 6.0);
+        var generated = new MapFeatureExtractor().Extract(Segment, onsets, FlatEnvelope(), 48, 192, targetStars: 0.0);
+
+        MapFeatureExtractor.SetDifficulty(generated, 0.6);
+
+        Assert.That(generated, Is.EqualTo(trained));
+    }
+
+    [Test]
     public void Fine_density_and_intensity_ease_off_where_the_song_is_calm()
     {
         var names = MapFeatureExtractor.FeatureNames;

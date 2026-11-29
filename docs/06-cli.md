@@ -27,15 +27,26 @@ Decode a song and report its detected timing and rhythm grid.
 | `--dump-grid` | also print the quantized rhythm grid |
 | `--export <file.json>` | write the grid to JSON for inspection |
 
-Timing is automatic: the offset is detected, re-anchored when the grid drifts, and split into multiple
-timing points on tempo changes. The report lists each detected timing point.
+Timing is automatic: the BPM is refined (and taken as a whole number when close to one), the offset is
+detected, and the song is split into multiple timing points on tempo changes. With `--bpm`, the given BPM is
+used exactly and the offset is re-anchored if the grid drifts. The report lists each detected timing point.
 
-### `timing-eval <folder> [--jobs <n>]`
+### `timing-eval <folder> [--jobs <n>] [--sample <n>]`
 
 Score automatic timing against a folder of maps whose human timing points are the ground truth. Reports,
-per map and in aggregate: the offset-phase error, the detected BPM vs the map's BPM, and the number of
-detected vs human timing points. Use it to measure and tune the detector on real data. `--jobs` sets the
-degree of parallelism.
+per map and in aggregate: the offset-phase error at the map's own BPM (absolute, how many are about half a
+beat off, and the signed median per audio format — a constant delay shows up there), the detected BPM vs
+the map's (same / doubled / halved), and the fully automatic path that generation runs (refined BPM,
+offset at that BPM, and timing points made where the map has one vs several). Use it to measure and tune
+the detector on real data.
+
+| Option | Effect |
+|--------|--------|
+| `--jobs <n>` | degree of parallelism (default: all cores) |
+| `--sample <n>` | score only `n` sets spread evenly over the folder — the same ones every run, for quick before/after comparisons |
+
+The folder (searched recursively) can hold `.osz` files as downloaded or exported — they are read in place,
+nothing to extract — and/or extracted beatmap sets (each `.osu` next to its song). Only taiko-mode maps count.
 
 ### `difficulty <map.osu>`
 
@@ -47,7 +58,8 @@ Print the official osu!taiko star rating of an existing beatmap.
 
 ### `dataset build <folder> --out <dir> [options]`
 
-Build a training corpus from a folder of taiko beatmaps (`.osu` + audio, searched recursively). Writes
+Build a training corpus from a folder of taiko beatmaps, searched recursively: `.osz` files as downloaded or
+exported (read in place, nothing to extract) and/or extracted sets (each `.osu` next to its song). Writes
 one folder per map (`tokens.npy`, `features.npy`, `meta.json`) plus a `manifest.json` and
 `authors.json`.
 

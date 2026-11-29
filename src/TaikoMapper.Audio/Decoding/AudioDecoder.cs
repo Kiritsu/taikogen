@@ -23,10 +23,12 @@ public static class AudioDecoder
 
     // Compressed formats carry an encoder/decoder delay (leading padding) that osu!'s
     // audio engine strips but our managed decoders do not. Left in, every detected
-    // onset is ~this much late versus osu!'s timeline, so generated maps play off-beat.
-    // We trim it so our timeline matches osu!. Measured ~30–38 ms on a reference MP3;
+    // onset is late versus osu!'s timeline, so generated maps play off-beat. We trim it
+    // so our timeline matches osu!. Tuned per format on human-timed osu! maps (500-set
+    // sample, median signed offset error with a 30 ms trim: .mp3 +16 ms, .ogg −7 ms);
     // the principled fix is to read the LAME/Vorbis pre-skip header (future work).
-    private const double CompressedDecoderDelayMs = 30.0;
+    private const double Mp3DelayMs = 46.0;
+    private const double OggDelayMs = 23.0;
 
     public static MonoAudio Decode(string path, int targetSampleRate = DefaultSampleRate)
     {
@@ -47,9 +49,8 @@ public static class AudioDecoder
         var mono = DownmixToMono(interleaved, channels);
         var resampled = Resample(mono, sampleRate, targetSampleRate);
 
-        var compressed = ext is ".mp3" or ".ogg";
-        if (compressed)
-            resampled = TrimLeading(resampled, (int)Math.Round(CompressedDecoderDelayMs / 1000.0 * targetSampleRate));
+        var delayMs = ext switch { ".mp3" => Mp3DelayMs, ".ogg" => OggDelayMs, _ => 0.0 };
+        resampled = TrimLeading(resampled, (int)Math.Round(delayMs / 1000.0 * targetSampleRate));
 
         return new MonoAudio(resampled, targetSampleRate);
     }
@@ -78,7 +79,19 @@ public static class AudioDecoder
     private static (float[] interleaved, int channels, int sampleRate) DecodeOgg(string path)
     {
         using var vorbis = new VorbisReader(path);
-        return ReadAll(vorbis.ReadSamples, vorbis.Channels, vorbis.SampleRate);
+        var channels = Math.Max(1, vorbis.Channels);
+
+        // NVorbis can loop forever inside a read that runs past the end of some streams (seen on a real osu! song:
+        // the read holding its last 832 samples never returned). Never ask for more than the stream's declared length.
+        int Read(float[] buffer, int offset, int count)
+        {
+            if (vorbis.TotalSamples <= 0)
+                return vorbis.ReadSamples(buffer, offset, count); // length unknown: read as is
+            var left = vorbis.TotalSamples - vorbis.SamplePosition;
+            return left <= 0 ? 0 : vorbis.ReadSamples(buffer, offset, (int)Math.Min(count / channels, left) * channels);
+        }
+
+        return ReadAll(Read, vorbis.Channels, vorbis.SampleRate);
     }
 
     /// <summary>Reads all interleaved float samples via a chunked <c>ReadSamples</c>-style delegate.</summary>

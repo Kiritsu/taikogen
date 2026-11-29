@@ -14,8 +14,8 @@ using TaikoMapper.Web.Agents;
 
 namespace TaikoMapper.Web.Tests;
 
-/// <summary>The site in memory with its own data folder; open (Development) unless given a password.</summary>
-internal sealed class TestSite(string? password = null) : WebApplicationFactory<Program>
+/// <summary>The site in memory with its own data folder; open unless given a password (Development unless told otherwise).</summary>
+internal sealed class TestSite(string? password = null, string? environment = null) : WebApplicationFactory<Program>
 {
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } };
 
@@ -30,7 +30,7 @@ internal sealed class TestSite(string? password = null) : WebApplicationFactory<
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
-        builder.UseEnvironment(password is null ? "Development" : "Production");
+        builder.UseEnvironment(environment ?? (password is null ? "Development" : "Production"));
         builder.UseSetting("Storage:DataPath", DataPath);
         if (password is not null)
             builder.UseSetting("Access:Password", password);

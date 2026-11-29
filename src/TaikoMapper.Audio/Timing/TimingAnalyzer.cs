@@ -15,26 +15,31 @@ namespace TaikoMapper.Audio.Timing;
 /// Both phase- and tempo-tracking are deliberately conservative (continuous unwrapping, smoothing,
 /// hysteresis) so per-window jitter on real audio does not invent segments.
 /// </summary>
+/// <param name="driftFraction">With a BPM given by hand, re-anchor when the drift exceeds this fraction of a beat.</param>
+/// <param name="minSegmentSeconds">Minimum gap between two re-anchors.</param>
+/// <param name="bpmChangeThreshold">A new tempo must differ from its region's tempo by this many BPM...</param>
+/// <param name="minStableWindows">...in this many consecutive windows (4 s apart) that agree within 6 BPM.</param>
+/// <param name="roundBpmWithin">A detected BPM this close to a whole number is taken as that whole number.</param>
 public sealed class TimingAnalyzer(
     double windowSeconds = 8.0,
     double stepSeconds = 2.0,
     double driftFraction = 0.45,
     double minSegmentSeconds = 12.0,
-    TempoEstimator? tempo = null)
+    TempoEstimator? tempo = null,
+    double bpmChangeThreshold = 8.0,
+    int minStableWindows = 3,
+    double roundBpmWithin = 0.3)
 {
-    // re-anchor when |drift| exceeds this fraction of a beat
-    // hysteresis: minimum gap between re-anchors
     private readonly TempoEstimator _tempo = tempo ?? new TempoEstimator();
 
     // Tier-2 (tempo-change) knobs. Tempo changes are coarse, so the windows are large and a change must
     // be both sizable and sustained — most songs are single-tempo and must stay one region.
     private const double TempoWindowSeconds = 8.0;
     private const double TempoStepSeconds = 4.0;
-    private const double BpmChangeThreshold = 8.0; // a new tempo must differ from the region mean by this
-    private const double BpmTolerance = 6.0;       // ...and the confirming windows must agree within this
-    private const int MinStableWindows = 2;        // ...over at least this many windows
+    private const double BpmTolerance = 6.0; // the windows confirming a tempo change must agree within this
 
     private const double Smoothing = 0.25; // EMA factor for the tracked phase
+    private const double KickPreference = 1.3; // the off-beat phase must carry this much more kick to win (tuned on 500 osu! sets)
 
     /// <summary>Tier 1: one tempo throughout — detect the offset and re-anchor it on drift.</summary>
     public IReadOnlyList<TimingSegment> Analyze(OnsetEnvelope odf, double bpm, int beatsPerMeasure = 4)
@@ -51,8 +56,9 @@ public sealed class TimingAnalyzer(
 
     /// <summary>
     /// Tier 2: detect tempo changes (using <paramref name="bpmPrior"/> — the song's dominant tempo — to
-    /// resolve octave ambiguity), splitting into tempo regions that each get the Tier-1 offset+drift
-    /// treatment. A single-tempo song yields one region, identical to <see cref="Analyze"/>.
+    /// resolve octave ambiguity), splitting into tempo regions. Each region's BPM is refined from its phase drift
+    /// (and taken as a whole number when close to one), then gets the Tier-1 offset — but no drift re-anchors,
+    /// since refinement leaves none to correct. A single-tempo song yields one segment.
     /// </summary>
     public IReadOnlyList<TimingSegment> AnalyzeMultiTempo(OnsetEnvelope odf, double bpmPrior, int beatsPerMeasure = 4)
     {
@@ -94,16 +100,18 @@ public sealed class TimingAnalyzer(
         if (end - start < windowFrames * 2)
             return bpm; // too short to measure a reliable slope
 
-        // Least-squares slope of the unwrapped beat phase (ms) versus time (ms).
+        // Least-squares slope of the unwrapped beat phase (ms) versus time (ms). Unwrapped modulo half a beat: windows
+        // where the off-beat folds stronger than the beat then change nothing, and the slope of a drift is the same.
+        var halfBeatMs = beatMs / 2.0;
         double sumX = 0, sumY = 0, sumXX = 0, sumXY = 0;
         var n = 0;
-        var tracked = Mod(BestPhaseMs(flux, start, Math.Min(end, start + windowFrames), periodFrames, odf), beatMs);
+        var tracked = Mod(BestPhaseMs(flux, start, Math.Min(end, start + windowFrames), periodFrames, odf), halfBeatMs);
         for (var c = start + windowFrames / 2; c < end; c += stepFrames)
         {
             var s0 = Math.Max(start, c - windowFrames / 2);
             var s1 = Math.Min(end, c + windowFrames / 2);
-            var raw = Mod(BestPhaseMs(flux, s0, s1, periodFrames, odf), beatMs);
-            tracked += WrapHalf(raw - tracked, beatMs); // unwrap continuously — the true slope, no smoothing
+            var raw = Mod(BestPhaseMs(flux, s0, s1, periodFrames, odf), halfBeatMs);
+            tracked += WrapHalf(raw - tracked, halfBeatMs); // unwrap continuously — the true slope, no smoothing
             var t = odf.FrameToMs(c);
             sumX += t; sumY += tracked; sumXX += t * t; sumXY += t * tracked; n++;
         }
@@ -128,7 +136,14 @@ public sealed class TimingAnalyzer(
     private void AnchorRegion(OnsetEnvelope odf, int regionStart, int regionEnd, double bpm, int meter, bool isFirst, bool refine, List<TimingSegment> segments)
     {
         if (refine)
+        {
             bpm = RefineBpmInRange(odf, regionStart, regionEnd, bpm);
+            // Nine osu! songs in ten have a whole-number BPM, and the refinement lands within a few tenths of it:
+            // taking the whole number made four times as many songs exact (500-set sample).
+            var round = Math.Round(bpm);
+            if (Math.Abs(bpm - round) <= roundBpmWithin)
+                bpm = round;
+        }
 
         var flux = odf.Flux;
         var frameRate = odf.FrameRate;
@@ -136,6 +151,10 @@ public sealed class TimingAnalyzer(
         var beatMs = 60_000.0 / bpm;
 
         var regionOffset = BestPhaseMs(flux, regionStart, regionEnd, periodFrames, odf);
+        // Decided once per region and added to every window estimate below too, so drift tracking keeps it.
+        var kickShift = KickPhaseShiftMs(odf, regionStart, regionEnd, regionOffset, beatMs);
+        if (kickShift > 0)
+            regionOffset += regionOffset >= kickShift ? -kickShift : kickShift; // same phase, kept within the first beat
         var phase = Mod(regionOffset, beatMs);
         var regionStartMs = odf.FrameToMs(regionStart);
         var segStart = isFirst
@@ -143,28 +162,36 @@ public sealed class TimingAnalyzer(
             : phase + Math.Ceiling((regionStartMs - phase) / beatMs) * beatMs;
 
         segments.Add(new TimingSegment(segStart, bpm, meter));
-        if (regionEnd <= regionStart)
+        // A refined BPM leaves no drift to correct, and re-anchoring then only moved stretches onto wrong phases
+        // (fewer beats on the map's grid in the 500-set sample); it stays for a BPM given by hand.
+        if (regionEnd <= regionStart || refine)
             return;
 
         var driftTol = Math.Max(15.0, beatMs * driftFraction);
         var windowFrames = Math.Max(1, (int)(windowSeconds * frameRate));
         var stepFrames = Math.Max(1, (int)(stepSeconds * frameRate));
 
-        // Continuous, smoothed phase tracking (unwrap each estimate to nearest the running value so an
-        // off-beat fold flip is not read as drift); only sustained drift triggers a re-anchor.
+        // Continuous, smoothed phase tracking; only sustained drift triggers a re-anchor. Each window's phase is
+        // unwrapped against the previous window's modulo half a beat, so a window whose off-beat folds stronger is
+        // not read as drift, then smoothed (smoothing first would lag a real drift past what the unwrap can follow).
+        var halfBeatMs = beatMs / 2.0;
         var curOffset = segStart;
         var anchorPhase = Mod(segStart, beatMs);
         var tracked = anchorPhase;
+        var unwrapped = anchorPhase;
+        var previousRaw = anchorPhase;
         var lastAnchorMs = double.NegativeInfinity;
 
         for (var c = regionStart + windowFrames / 2; c < regionEnd; c += stepFrames)
         {
             var s0 = Math.Max(regionStart, c - windowFrames / 2);
             var s1 = Math.Min(regionEnd, c + windowFrames / 2);
-            var raw = Mod(BestPhaseMs(flux, s0, s1, periodFrames, odf), beatMs);
+            var raw = Mod(BestPhaseMs(flux, s0, s1, periodFrames, odf) + kickShift, beatMs);
             var centerMs = odf.FrameToMs(c);
 
-            tracked += Smoothing * WrapHalf(raw - tracked, beatMs);
+            unwrapped += WrapHalf(raw - previousRaw, halfBeatMs);
+            previousRaw = raw;
+            tracked += Smoothing * (unwrapped - tracked);
             var drift = tracked - anchorPhase;
 
             if (Math.Abs(drift) > driftTol && centerMs - lastAnchorMs >= minSegmentSeconds * 1000.0)
@@ -212,38 +239,34 @@ public sealed class TimingAnalyzer(
         for (var i = 0; i < sm.Length; i++)
             nb[i] = SnapToPriorMetrically(sm[i], bpmPrior);
 
+        // A region's tempo is the MEDIAN of its windows: a mean is dragged off by the odd window that strayed
+        // without becoming a confirmed change, and even a fraction of a BPM off makes the grid drift.
         var regions = new List<(int Start, int End, double Bpm)>();
         var regionStartIdx = 0;
-        var sum = nb[0];
-        var count = 1;
+        var region = new List<double> { nb[0] };
         for (var i = 1; i < nb.Length; i++)
         {
-            var mean = sum / count;
-            if (Math.Abs(nb[i] - mean) > BpmChangeThreshold && IsSustainedChange(nb, i, mean))
+            var level = Median(region);
+            if (Math.Abs(nb[i] - level) > bpmChangeThreshold && IsSustainedChange(nb, i, level))
             {
-                regions.Add((regionStartIdx == 0 ? 0 : centers[regionStartIdx], centers[i], mean));
+                regions.Add((regionStartIdx == 0 ? 0 : centers[regionStartIdx], centers[i], level));
                 regionStartIdx = i;
-                sum = nb[i];
-                count = 1;
+                region.Clear();
             }
-            else
-            {
-                sum += nb[i];
-                count++;
-            }
+            region.Add(nb[i]);
         }
-        regions.Add((regionStartIdx == 0 ? 0 : centers[regionStartIdx], m, sum / count));
+        regions.Add((regionStartIdx == 0 ? 0 : centers[regionStartIdx], m, Median(region)));
         return regions;
     }
 
     /// <summary>A change is real only if it departs the old level and the next windows agree on the new level.</summary>
-    private static bool IsSustainedChange(double[] nb, int i, double oldMean)
+    private bool IsSustainedChange(double[] nb, int i, double oldMean)
     {
-        if (i + MinStableWindows - 1 >= nb.Length)
+        if (i + minStableWindows - 1 >= nb.Length)
             return false;
-        for (var k = 0; k < MinStableWindows; k++)
+        for (var k = 0; k < minStableWindows; k++)
         {
-            if (Math.Abs(nb[i + k] - oldMean) <= BpmChangeThreshold)
+            if (Math.Abs(nb[i + k] - oldMean) <= bpmChangeThreshold)
                 return false; // a window that snapped back to the old level ⇒ jitter, not a change
             if (Math.Abs(nb[i + k] - nb[i]) > BpmTolerance)
                 return false; // the new windows disagree ⇒ not a stable new level
@@ -269,6 +292,54 @@ public sealed class TimingAnalyzer(
             refined += p;
 
         return odf.FrameToMs(refined);
+    }
+
+    /// <summary>
+    /// The flux fold can lock onto the off-beat, half a beat away, when hi-hats or snares dominate it (about one
+    /// song in eight on an osu! corpus). The beat is where the kick lands, so this returns half a beat when the
+    /// other phase carries clearly stronger low-band attacks, else 0. Without band energies it never shifts.
+    /// </summary>
+    private static double KickPhaseShiftMs(OnsetEnvelope odf, int start, int end, double offsetMs, double beatMs)
+    {
+        if (odf.BandCount == 0)
+            return 0.0;
+        var here = LowBandAttacks(odf, start, end, offsetMs, beatMs);
+        var other = LowBandAttacks(odf, start, end, offsetMs + beatMs / 2.0, beatMs);
+        return other > KickPreference * here ? beatMs / 2.0 : 0.0;
+    }
+
+    /// <summary>Sums, over the beats in [<paramref name="start"/>, <paramref name="end"/>), the strongest low-band (lowest two bands) energy rise within ±2 frames.</summary>
+    private static double LowBandAttacks(OnsetEnvelope odf, int start, int end, double offsetMs, double beatMs)
+    {
+        const int reach = 2;
+        var beatFrames = beatMs / 1000.0 * odf.FrameRate;
+        var frame = (offsetMs / 1000.0 * odf.SampleRate - odf.FrameSize / 2.0) / odf.HopSize; // inverse of FrameToMs
+        frame += Math.Ceiling((start - frame) / beatFrames) * beatFrames;
+        var last = Math.Min(end, odf.Count) - 1;
+        var bands = Math.Min(2, odf.BandCount);
+
+        var score = 0.0;
+        for (; frame < last; frame += beatFrames)
+        {
+            var centre = (int)Math.Round(frame);
+            var best = 0.0;
+            for (var f = Math.Max(1, centre - reach); f <= Math.Min(last, centre + reach); f++)
+            {
+                var rise = 0.0;
+                for (var b = 0; b < bands; b++)
+                    rise += Math.Max(0.0, odf.BandEnergy(f, b) - odf.BandEnergy(f - 1, b));
+                best = Math.Max(best, rise);
+            }
+            score += best;
+        }
+        return score;
+    }
+
+    private static double Median(List<double> values)
+    {
+        var sorted = values.Order().ToArray();
+        var mid = sorted.Length / 2;
+        return sorted.Length % 2 == 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2.0;
     }
 
     private static double[] MedianFilter3(IReadOnlyList<double> x)

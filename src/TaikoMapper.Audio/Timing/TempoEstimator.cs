@@ -19,11 +19,17 @@ public sealed class TempoEstimator
     private readonly double _maxBpm;
     private readonly double _priorCenterBpm;
     private readonly double _priorWidth;
+    private readonly double _octaveKeepFraction;
 
     // Defaults tuned for osu!: songs are commonly 160–260+ BPM, so the search range
     // reaches 330 and the prior centres on 180. The range ceiling of 330 also stops a
     // ~170–200 BPM song from being doubled into an out-of-range octave.
-    public TempoEstimator(double minBpm = 100, double maxBpm = 330, double priorCenterBpm = 180, double priorWidth = 0.9)
+    /// <param name="octaveKeepFraction">
+    /// How strong (relative to the chosen tempo) a 2×/3× faster tempo must be to be preferred. Above 1, so only a
+    /// faster tempo that correlates better wins: at 0.80 a quarter of osu! songs came out at double their BPM
+    /// (500-set sample: same BPM 62% → 86%, doubled 30% → 8%).
+    /// </param>
+    public TempoEstimator(double minBpm = 100, double maxBpm = 330, double priorCenterBpm = 180, double priorWidth = 0.9, double octaveKeepFraction = 1.10)
     {
         if (minBpm <= 0 || maxBpm <= minBpm)
             throw new ArgumentException("Require 0 < minBpm < maxBpm.");
@@ -32,6 +38,7 @@ public sealed class TempoEstimator
         _maxBpm = maxBpm;
         _priorCenterBpm = priorCenterBpm;
         _priorWidth = priorWidth;
+        _octaveKeepFraction = octaveKeepFraction;
     }
 
     public TempoResult Estimate(OnsetEnvelope odf)
@@ -79,7 +86,7 @@ public sealed class TempoEstimator
         // 2×/3× the true period (subharmonics), and the prior can tip selection onto
         // one. If a faster, in-range tempo (the half/third lag) is comparably strong,
         // prefer it — that is the fundamental beat.
-        bestLag = CorrectOctave(correlation, bestLag, lagMin);
+        bestLag = CorrectOctave(correlation, bestLag, lagMin, _octaveKeepFraction);
 
         var refinedLag = PeakInterpolation.Refine(weighted, bestLag, lagMin, lagMax);
         var chosenBpm = 60.0 * frameRate / refinedLag;
@@ -93,9 +100,8 @@ public sealed class TempoEstimator
     /// divisors while the divided-lag correlation stays within a fraction of the
     /// current peak and remains in range.
     /// </summary>
-    private static int CorrectOctave(double[] correlation, int lag, int lagMin)
+    private static int CorrectOctave(double[] correlation, int lag, int lagMin, double keepFraction)
     {
-        const double keepFraction = 0.80;
         const int maxDivisor = 3;
         const int searchRadius = 2;
 

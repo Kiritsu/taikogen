@@ -43,7 +43,7 @@ public sealed class Job(string id, string workspace, JobRequest request, string 
 
 /// <summary>
 /// The jobs of every workspace, in memory, with each job's song and .osz in its own folder under the data path.
-/// Jobs are deleted <see cref="StorageOptions.KeepJobsMinutes"/> after they were created (and on restart).
+/// Jobs are deleted <see cref="StorageOptions.KeepJobsMinutes"/> after their last activity (and on restart).
 /// </summary>
 public sealed class JobStore
 {
@@ -69,16 +69,38 @@ public sealed class JobStore
         Directory.CreateDirectory(_root);
     }
 
+    /// <summary>
+    /// Registers a new job for <paramref name="workspace"/> unless one is still running (then null) — atomically, so
+    /// two simultaneous starts can't both pass. Jobs that went silent are failed first and returned in
+    /// <paramref name="silent"/>, for their pages to be told. The song is saved afterwards (<see cref="SaveAudioAsync"/>).
+    /// </summary>
+    public Job? Reserve(string workspace, JobRequest request, string audioExtension, out IReadOnlyList<Job> silent)
+    {
+        lock (_gate)
+        {
+            silent = FailSilentLocked(workspace);
+            if (_jobs.Values.Any(j => j.Workspace == workspace && j.IsActive))
+                return null;
+
+            var id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+            var job = new Job(id, workspace, request, Path.Combine(_root, id), audioExtension.ToLowerInvariant(), _time.GetUtcNow());
+            _jobs[id] = job;
+            return job;
+        }
+    }
+
+    public async Task SaveAudioAsync(Job job, Stream audio, CancellationToken cancellationToken)
+    {
+        Directory.CreateDirectory(job.Folder);
+        await using var file = File.Create(job.AudioPath);
+        await audio.CopyToAsync(file, cancellationToken);
+    }
+
+    /// <summary><see cref="Reserve"/> then <see cref="SaveAudioAsync"/>; throws when the workspace already has a running job.</summary>
     public async Task<Job> CreateAsync(string workspace, JobRequest request, Stream audio, string audioExtension, CancellationToken cancellationToken)
     {
-        var id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
-        var job = new Job(id, workspace, request, Path.Combine(_root, id), audioExtension.ToLowerInvariant(), _time.GetUtcNow());
-        Directory.CreateDirectory(job.Folder);
-        await using (var file = File.Create(job.AudioPath))
-            await audio.CopyToAsync(file, cancellationToken);
-
-        lock (_gate)
-            _jobs[id] = job;
+        var job = Reserve(workspace, request, audioExtension, out _) ?? throw new InvalidOperationException("A job is already running.");
+        await SaveAudioAsync(job, audio, cancellationToken);
         return job;
     }
 
@@ -89,15 +111,26 @@ public sealed class JobStore
     }
 
     /// <summary>The workspace's job that is still running, if any. One that went silent is failed first.</summary>
-    public Job? ActiveFor(string workspace)
+    public Job? ActiveFor(string workspace) => ActiveFor(workspace, out _);
+
+    /// <inheritdoc cref="ActiveFor(string)"/>
+    /// <param name="silent">The jobs that were failed for going silent, for their pages to be told.</param>
+    public Job? ActiveFor(string workspace, out IReadOnlyList<Job> silent)
     {
         lock (_gate)
         {
-            var now = _time.GetUtcNow();
-            foreach (var job in _jobs.Values.Where(j => j.Workspace == workspace && j.IsActive && now - j.Updated > StaleAfter))
-                FailLocked(job, "Your PC stopped answering during this job.");
+            silent = FailSilentLocked(workspace);
             return _jobs.Values.FirstOrDefault(j => j.Workspace == workspace && j.IsActive);
         }
+    }
+
+    private List<Job> FailSilentLocked(string workspace)
+    {
+        var now = _time.GetUtcNow();
+        var silent = _jobs.Values.Where(j => j.Workspace == workspace && j.IsActive && now - j.Updated > StaleAfter).ToList();
+        foreach (var job in silent)
+            FailLocked(job, "Your PC stopped answering during this job.");
+        return silent;
     }
 
     /// <summary>The workspace's jobs, newest first.</summary>
@@ -178,14 +211,17 @@ public sealed class JobStore
             return ViewLocked(job);
     }
 
-    /// <summary>Deletes jobs older than the keep time; returns how many.</summary>
+    /// <summary>
+    /// Deletes jobs whose last activity is older than the keep time (a running job keeps reporting, so it is never
+    /// deleted under its PC); returns how many.
+    /// </summary>
     public int Expire()
     {
         List<Job> expired;
         lock (_gate)
         {
             var cutoff = _time.GetUtcNow() - _keep;
-            expired = [.. _jobs.Values.Where(j => j.Created < cutoff)];
+            expired = [.. _jobs.Values.Where(j => j.Updated < cutoff)];
             foreach (var job in expired)
                 _jobs.Remove(job.Id);
         }

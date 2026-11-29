@@ -1,11 +1,13 @@
 using System.Globalization;
+using TaikoMapper.Beatmap.IO;
 
 namespace TaikoMapper.Ml.Inference;
 
 /// <summary>
 /// Names difficulties the way osu!taiko mapsets usually do — Kantan, Futsuu, Muzukashii, Oni, Inner Oni,
 /// Ura Oni — from the target star rating, for requests that don't name themselves. The star boundaries
-/// (2.0 / 2.7 / 4.0 / 5.3 / 6.5) are the common osu! difficulty bands; a convention, not a rule.
+/// (2.0 / 2.7 / 4.0 / 5.3 / 6.5) follow the commonly used osu! difficulty bands — unverified (from general osu!
+/// knowledge; no source was read for them) and a convention, not a rule.
 /// </summary>
 public static class TaikoDifficultyNames
 {
@@ -46,9 +48,10 @@ public static class TaikoDifficultyNames
                 names[i] = $"{names[i]} {requests[i].TargetStars.ToString("0.0#", CultureInfo.InvariantCulture)}";
         }
 
-        var clash = names.GroupBy(n => n, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
+        // Compared as file names (what the .osz needs): case and characters Windows forbids don't tell names apart.
+        var clash = names.GroupBy(MapsetPackager.Sanitize, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
         if (clash is not null)
-            throw new ArgumentException($"Two difficulties are both named '{clash.Key}'; give each a different name or target.");
+            throw new ArgumentException($"The difficulty names {string.Join(" and ", clash.Select(n => $"'{n}'"))} clash; give each a different name or target.");
 
         return names;
     }

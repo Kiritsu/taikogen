@@ -80,7 +80,8 @@ thin for style learning.
 ### `train <dataset-dir> --out <model.dat> [options]`
 
 Train the author-style model on a built dataset (TorchSharp). Writes `model.dat` and a
-`model.dat.json` sidecar, checkpointing after every epoch.
+`model.dat.json` sidecar after every epoch that beats the best so far (lowest loss); a worse epoch is reported
+and leaves the file alone, so the file always holds the best model of the run.
 
 | Option | Effect |
 |--------|--------|

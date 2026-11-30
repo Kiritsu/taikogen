@@ -77,8 +77,11 @@ in ordinary RAM.
   "no note" everywhere. The cross-entropy loss **down-weights `None`** so placing notes is worth
   learning; the four placed tokens keep equal weight, so their natural proportions (and the rarity of
   finishers) are preserved.
-- **Adam** optimizer, a configurable number of epochs, and a **checkpoint saved after every epoch** —
-  so a long run can be stopped at any point and the latest model is on disk.
+- **Adam** optimizer with **gradient clipping** (the gradient's norm is capped at 1.0; the epoch line reports how
+  many batches it caught). Without it, a full-corpus run blew up in its fourth epoch (loss 0.152 → 0.197,
+  placed-acc 63.9 % → 56.4 %).
+- A configurable number of epochs, and a **checkpoint after every epoch that improves the loss** — so a long run
+  can be stopped at any point, the best model so far is on disk, and a worse epoch never overwrites it.
 
 Training writes `model.dat` (the weights) plus a `model.dat.json` sidecar
 ([`StyleModelIO`](../src/TaikoMapper.Ml/Model/StyleModelIO.cs)) holding the architecture dimensions, the

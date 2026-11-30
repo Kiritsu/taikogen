@@ -7,17 +7,21 @@ namespace TaikoMapper.Ml.Model;
 /// <summary>
 /// Trains a <see cref="TaikoStyleModel"/> on a <see cref="TaikoDataset"/> with class-weighted
 /// cross-entropy (the empty <see cref="TaikoToken.None"/> dominates, so it is down-weighted) and
-/// Adam, on the CPU backend. Saves a checkpoint when done. Deterministic given the seed.
+/// Adam, with the gradient's norm clipped to <see cref="Options.MaxGradNorm"/> (without it, a full-corpus
+/// run blew up in its fourth epoch: loss 0.152 → 0.197). Deterministic given the seed.
 /// </summary>
 public sealed class StyleTrainer
 {
-    public sealed record Options(int Epochs = 20, int BatchSize = 8, double LearningRate = 1e-3, int Seed = 0);
+    public sealed record Options(int Epochs = 20, int BatchSize = 8, double LearningRate = 1e-3, int Seed = 0, double MaxGradNorm = 1.0);
+
+    /// <summary>How an epoch went: its mean loss and accuracy on placed (non-empty) ticks.</summary>
+    public sealed record EpochResult(int Epoch, double Loss, double PlacedAccuracy);
 
     /// <summary>
     /// Trains <paramref name="model"/> in place. <paramref name="onEpochEnd"/> is invoked after each
     /// epoch (e.g. to checkpoint), so long CPU runs can be stopped early without losing progress.
     /// </summary>
-    public void Train(TaikoStyleModel model, TaikoDataset dataset, Options options, Action<string>? log = null, Action<int>? onEpochEnd = null, Device? device = null)
+    public void Train(TaikoStyleModel model, TaikoDataset dataset, Options options, Action<string>? log = null, Action<EpochResult>? onEpochEnd = null, Device? device = null)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(dataset);
@@ -47,6 +51,7 @@ public sealed class StyleTrainer
             var epochLoss = 0.0;
             long correct = 0, placed = 0;
             var batches = 0;
+            var clipped = 0;
 
             for (var b = 0; b < order.Length; b += batch)
             {
@@ -63,6 +68,8 @@ public sealed class StyleTrainer
                 var batchLoss = loss.forward(flatLogits, flatTargets);
                 optimizer.zero_grad();
                 batchLoss.backward();
+                if (nn.utils.clip_grad_norm_(model.parameters(), options.MaxGradNorm) > options.MaxGradNorm)
+                    clipped++;
                 optimizer.step();
 
                 epochLoss += batchLoss.item<float>();
@@ -74,8 +81,9 @@ public sealed class StyleTrainer
             }
 
             var placedAcc = placed == 0 ? 0.0 : (double)correct / placed;
-            log?.Invoke($"epoch {epoch,3}/{options.Epochs}  loss {epochLoss / batches:F4}  placed-acc {placedAcc:P1}  ({clock.Elapsed.TotalSeconds:F0}s elapsed)");
-            onEpochEnd?.Invoke(epoch);
+            log?.Invoke($"epoch {epoch,3}/{options.Epochs}  loss {epochLoss / batches:F4}  placed-acc {placedAcc:P1}  " +
+                        $"clipped {(double)clipped / batches:P1}  ({clock.Elapsed.TotalSeconds:F0}s elapsed)");
+            onEpochEnd?.Invoke(new EpochResult(epoch, epochLoss / batches, placedAcc));
         }
     }
 

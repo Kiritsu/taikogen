@@ -282,14 +282,25 @@ internal static class App
             new Dictionary<string, int>(dataset.Authors), MapFeatureExtractor.FeatureNames);
 
         Console.WriteLine($"training: {options.Epochs} epochs · batch {options.BatchSize} · {dataset.Windows.Count / options.BatchSize + 1} batches/epoch · device {deviceLabel} · checkpoints → {outPath} ...");
-        new StyleTrainer().Train(model, dataset, options, Console.WriteLine, onEpochEnd: epoch =>
+
+        // The file always holds the best epoch so far (lowest loss): a worse one, as when training goes unstable late in
+        // a run, never overwrites it.
+        StyleTrainer.EpochResult? best = null;
+        new StyleTrainer().Train(model, dataset, options, Console.WriteLine, onEpochEnd: result =>
         {
+            if (best is not null && result.Loss >= best.Loss)
+            {
+                Console.WriteLine($"  epoch {result.Epoch} is worse than epoch {best.Epoch} (loss {best.Loss:F4}): {outPath} keeps epoch {best.Epoch}");
+                return;
+            }
+            best = result;
             StyleModelIo.Save(model, config, outPath);
-            Console.WriteLine($"  checkpoint saved → {outPath} (epoch {epoch}) — safe to stop");
+            Console.WriteLine($"  checkpoint saved → {outPath} (epoch {result.Epoch}) — safe to stop");
         }, device: device);
 
-        StyleModelIo.Save(model, config, outPath);
-        Console.WriteLine($"saved model → {outPath} (+ {outPath}.json)");
+        Console.WriteLine(best is null
+            ? "no epochs ran: nothing saved"
+            : $"saved model → {outPath} (+ {outPath}.json): epoch {best.Epoch}, loss {best.Loss:F4}, placed-acc {best.PlacedAccuracy:P1}");
         return 0;
     }
 

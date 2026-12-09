@@ -3,6 +3,7 @@ using osu.Game.Beatmaps;
 using osu.Game.Beatmaps.ControlPoints;
 using osu.Game.Beatmaps.Timing;
 using osu.Game.Models;
+using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.Taiko;
 using osu.Game.Rulesets.Taiko.Objects;
 using TaikoMapper.Domain.Chart;
@@ -13,7 +14,7 @@ namespace TaikoMapper.Beatmap.Conversion;
 /// <summary>
 /// Builds an osu! <see cref="OsuBeatmap"/> from a <see cref="TaikoChart"/>. Timing
 /// segments become uninherited <see cref="TimingControlPoint"/>s; notes become
-/// taiko <see cref="Hit"/>s.
+/// taiko <see cref="Hit"/>s, rolls <see cref="DrumRoll"/>s and <see cref="Swell"/>s.
 /// </summary>
 /// <remarks>
 /// Color and finisher are encoded via hit <see cref="HitSampleInfo"/>s, because that is what
@@ -64,10 +65,29 @@ public static class TaikoBeatmapBuilder
             });
         }
 
+        var objects = new List<HitObject>(chart.Notes.Count + chart.Rolls.Count);
         foreach (var note in chart.Notes)
-            beatmap.HitObjects.Add(CreateHit(note));
+            objects.Add(CreateHit(note));
+        foreach (var roll in chart.Rolls)
+            objects.Add(CreateRoll(roll, beatmap));
+        beatmap.HitObjects.AddRange(objects.OrderBy(o => o.StartTime)); // osu! expects them in time order
 
         return beatmap;
+    }
+
+    private static HitObject CreateRoll(RollEvent roll, IBeatmap beatmap)
+    {
+        var samples = new List<HitSampleInfo> { new(HitSampleInfo.HIT_NORMAL) };
+        if (roll.Kind == RollKind.Swell)
+            return new Swell { StartTime = roll.StartMs, Duration = roll.DurationMs, Samples = samples };
+
+        if (roll.IsStrong)
+            samples.Add(new HitSampleInfo(HitSampleInfo.HIT_FINISH));
+        var drumRoll = new DrumRoll { StartTime = roll.StartMs, Duration = roll.DurationMs, Samples = samples };
+        // The encoder writes a drum roll as a slider of length duration × velocity, and only the defaults set the
+        // velocity (from the timing and slider multiplier): without them the roll is saved with no length.
+        drumRoll.ApplyDefaults(beatmap.ControlPointInfo, beatmap.Difficulty);
+        return drumRoll;
     }
 
     private static Hit CreateHit(NoteEvent note)

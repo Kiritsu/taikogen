@@ -8,6 +8,8 @@ namespace TaikoMapper.Ml.Inference;
 /// physically impossible walls (too many notes per second) or runaway single-colour streaks that force
 /// one hand. This caps both — dropping notes that violate a minimum gap, and flipping a colour once a
 /// mono streak runs too long — leaving everything the model does within human limits untouched.
+/// A drum roll or swell counts as a note at its start and keeps the hands busy to its end: one that starts
+/// too soon is dropped whole, and it ends any mono streak.
 /// </summary>
 public sealed class PlayabilityGuard
 {
@@ -42,10 +44,21 @@ public sealed class PlayabilityGuard
             if (result[t] == TaikoToken.None)
                 continue;
             var timeMs = tickTimesMs[t];
-            if (timeMs - lastNoteMs < minGapMs - 1e-6)
-                result[t] = TaikoToken.None;
-            else
+            if (TaikoTokens.IsHold(result[t]))
+            {
+                lastNoteMs = timeMs; // still inside a roll that was kept
+                continue;
+            }
+            if (timeMs - lastNoteMs >= minGapMs - 1e-6)
+            {
                 lastNoteMs = timeMs;
+                continue;
+            }
+
+            var isRoll = TaikoTokens.IsRollStart(result[t]);
+            result[t] = TaikoToken.None;
+            for (var hold = t + 1; isRoll && hold < result.Length && TaikoTokens.IsHold(result[hold]); hold++)
+                result[hold] = TaikoToken.None;
         }
 
         // 2) Mono-streak cap — flip the colour once one colour has run for too long (hand balance).
@@ -53,8 +66,14 @@ public sealed class PlayabilityGuard
         TaikoColor? lastColor = null;
         for (var t = 0; t < result.Length; t++)
         {
-            if (result[t] == TaikoToken.None)
+            if (result[t] == TaikoToken.None || TaikoTokens.IsHold(result[t]))
                 continue;
+            if (TaikoTokens.IsRollStart(result[t]))
+            {
+                streak = 0;
+                lastColor = null;
+                continue;
+            }
 
             var color = ColorOf(result[t]);
             streak = color == lastColor ? streak + 1 : 1;

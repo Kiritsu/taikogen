@@ -27,7 +27,9 @@ With features in hand, the model writes tokens left to right:
 1. start with a "start-of-sequence" previous token;
 2. at each tick, run one GRU step on `(features[tick], style, previousToken)`, carrying the hidden
    state forward;
-3. turn the output logits into probabilities, scaled by a **temperature**, and **sample** one token;
+3. turn the output logits into probabilities, scaled by a **temperature**, and **sample** one token —
+   among those that may follow the previous one: a roll's start must be followed by its hold, and a hold
+   may only continue a roll of its own kind, so every drum roll and swell comes out whole;
 4. feed that token back in as the previous token for the next tick.
 
 Sampling (rather than always taking the most likely token) gives the map variety; **temperature**
@@ -46,6 +48,9 @@ becomes a chart:
   consecutive notes), so there are no impossible walls.
 - **Mono-streak cap** — once one color has run for too long, the next note's color is flipped, so the
   player isn't forced onto one hand indefinitely (hand balance).
+
+A drum roll or swell counts as a note at its start (one that starts too soon is dropped whole) and keeps the
+hands busy to its end, so the next note keeps the same gap from its end; it also ends any mono streak.
 
 The guards are generous — they only intervene on genuine violations, leaving everything within human
 limits as the model wrote it.
@@ -98,7 +103,8 @@ that easiest output instead ([`NoteThinner`](../src/TaikoMapper.Ml/Inference/Not
 - a note is kept only if no kept note is closer than a **minimum gap**; searching that gap moves the
   rating in coarse steps (a note every beat, every two beats, every bar…);
 - when the target falls between two steps, a final search keeps the denser step's strongest notes up to
-  a **note budget**, filling in between (e.g. a mix of 1- and 2-beat gaps).
+  a **note budget**, filling in between (e.g. a mix of 1- and 2-beat gaps);
+- drum rolls and swells stay (easy difficulties have them too), and notes keep the minimum gap from them.
 
 On a 286 BPM song this turns targets of 1.6 / 2.0 / 2.5 / 3.0★ into 1.53 / 2.20 / 2.52 / 2.97★, with
 regular rhythms — mostly 2-beat gaps for the Kantan, 1- and 2-beat gaps for the Futsuu. The summary line
@@ -108,7 +114,7 @@ says when a difficulty was thinned.
 
 Each difficulty's chart is handed to [`TaikoBeatmapBuilder`](../src/TaikoMapper.Beatmap/Conversion/TaikoBeatmapBuilder.cs),
 which builds an osu! `Beatmap`: one uninherited timing point per timing segment, a hit object per note,
-and the mapset's metadata (title, artist, creator, source, tags). Color and finisher-size are encoded the
+a `DrumRoll` or `Swell` per roll, and the mapset's metadata (title, artist, creator, source, tags). Color and finisher-size are encoded the
 way osu!'s taiko ruleset reads them (via the hit's sample flags), so the map imports correctly.
 
 [`MapsetPackager`](../src/TaikoMapper.Beatmap/IO/MapsetPackager.cs) serializes every difficulty with the

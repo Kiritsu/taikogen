@@ -3,12 +3,12 @@ using TaikoMapper.Domain.Timing;
 namespace TaikoMapper.Domain.Chart;
 
 /// <summary>
-/// Timing plus a sequence of placed notes — the in-memory form of a map. This is what gets
+/// Timing plus the placed notes and rolls — the in-memory form of a map. This is what gets
 /// written to a <c>.osu</c> file and what the difficulty calculator scores.
 /// </summary>
 public sealed class TaikoChart
 {
-    public TaikoChart(IReadOnlyList<TimingSegment> segments, IReadOnlyList<NoteEvent> notes)
+    public TaikoChart(IReadOnlyList<TimingSegment> segments, IReadOnlyList<NoteEvent> notes, IReadOnlyList<RollEvent>? rolls = null)
     {
         ArgumentNullException.ThrowIfNull(segments);
         ArgumentNullException.ThrowIfNull(notes);
@@ -17,11 +17,16 @@ public sealed class TaikoChart
 
         Segments = segments;
         Notes = notes;
+        Rolls = rolls ?? [];
     }
 
     public IReadOnlyList<TimingSegment> Segments { get; }
 
+    /// <summary>The hits (don/kat circles), in time order.</summary>
     public IReadOnlyList<NoteEvent> Notes { get; }
+
+    /// <summary>The drum rolls and swells, in time order.</summary>
+    public IReadOnlyList<RollEvent> Rolls { get; }
 
     public int NoteCount => Notes.Count;
 

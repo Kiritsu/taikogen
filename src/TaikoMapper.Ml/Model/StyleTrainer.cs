@@ -33,7 +33,7 @@ public sealed class StyleTrainer
         var dev = device ?? CPU;
         model.MoveTo(dev);
 
-        using var classWeights = ClassWeights(dataset, dev);
+        using var classWeights = ClassWeights(dataset, model.Vocab, dev);
         var loss = nn.CrossEntropyLoss(weight: classWeights);
         var optimizer = optim.Adam(model.parameters(), lr: options.LearningRate);
 
@@ -59,10 +59,10 @@ public sealed class StyleTrainer
                 var n = Math.Min(batch, order.Length - b);
                 var w = dataset.Windows[order[b]].Length;
 
-                var (features, authors, targets, prevTokens) = Stack(dataset, order, b, n, w, f, dev);
+                var (features, authors, targets, prevTokens) = Stack(dataset, order, b, n, w, f, model.Bos, dev);
 
                 var logits = model.forward(features, authors, prevTokens); // [n,w,V]
-                var flatLogits = logits.reshape(n * w, TaikoStyleModel.Vocab);
+                var flatLogits = logits.reshape(n * w, model.Vocab);
                 var flatTargets = targets.reshape(n * w);
 
                 var batchLoss = loss.forward(flatLogits, flatTargets);
@@ -89,11 +89,11 @@ public sealed class StyleTrainer
 
     /// <summary>
     /// Stacks <paramref name="n"/> windows into batch tensors, including the teacher-forcing
-    /// "previous token" input: <see cref="TaikoStyleModel.Bos"/> at each window's first tick, then
+    /// "previous token" input: <paramref name="bos"/> at each window's first tick, then
     /// the target tokens shifted right by one.
     /// </summary>
     private static (Tensor features, Tensor authors, Tensor targets, Tensor prevTokens) Stack(
-        TaikoDataset dataset, int[] order, int b, int n, int w, int f, Device dev)
+        TaikoDataset dataset, int[] order, int b, int n, int w, int f, long bos, Device dev)
     {
         var featBuf = new float[n * w * f];
         var tokBuf = new long[n * w];
@@ -107,7 +107,7 @@ public sealed class StyleTrainer
             for (var t = 0; t < w; t++)
             {
                 tokBuf[i * w + t] = win.Tokens[t];
-                prevBuf[i * w + t] = t == 0 ? TaikoStyleModel.Bos : win.Tokens[t - 1];
+                prevBuf[i * w + t] = t == 0 ? bos : win.Tokens[t - 1];
             }
             authBuf[i] = win.AuthorId;
         }
@@ -120,34 +120,42 @@ public sealed class StyleTrainer
     }
 
     /// <summary>
-    /// Down-weights ONLY the dominant empty token; every placed token (don/kat/large) keeps weight 1,
+    /// Down-weights ONLY the dominant empty token; every placed token (hits, roll starts) keeps weight 1,
     /// so the model reproduces their <i>natural</i> relative rates — finishers stay rare. (Inverse-
     /// frequency over all classes instead up-weights the rarest token, i.e. finishers, into a flood.)
     /// The empty-token weight balances placed-vs-empty so the map isn't all rests nor a wall of notes.
+    /// A roll's hold ticks are filler like empty ticks and get the same weight, so where a roll ends — a
+    /// hold against the empty tick after it — is learned at its natural odds.
     /// </summary>
-    private static Tensor ClassWeights(TaikoDataset dataset, Device dev)
+    private static Tensor ClassWeights(TaikoDataset dataset, int vocab, Device dev)
     {
-        var counts = new double[TaikoStyleModel.Vocab];
+        var counts = new double[vocab];
         foreach (var window in dataset.Windows)
             foreach (var token in window.Tokens)
                 counts[token]++;
 
-        var none = counts[(int)TaikoToken.None];
-        var placed = counts.Sum() - none;
+        var filler = counts[(int)TaikoToken.None];
+        for (var v = 0; v < vocab; v++)
+            if (TaikoTokens.IsHold((TaikoToken)v))
+                filler += counts[v];
+        var placed = counts.Sum() - filler;
 
-        var weights = new float[TaikoStyleModel.Vocab];
+        var weights = new float[vocab];
         Array.Fill(weights, 1.0f);
-        weights[(int)TaikoToken.None] = (float)Math.Clamp(placed / Math.Max(1.0, none), 0.2, 1.0);
+        var fillerWeight = (float)Math.Clamp(placed / Math.Max(1.0, filler), 0.2, 1.0);
+        for (var v = 0; v < vocab; v++)
+            if (v == (int)TaikoToken.None || TaikoTokens.IsHold((TaikoToken)v))
+                weights[v] = fillerWeight;
 
         return tensor(weights).to(dev);
     }
 
-    /// <summary>Counts correct predictions on placed (non-None) target ticks, for a quick quality read.</summary>
+    /// <summary>Counts correct predictions on placed target ticks (hits and roll starts — not empty or hold ticks), for a quick quality read.</summary>
     private static void Accumulate(Tensor flatLogits, Tensor flatTargets, ref long correct, ref long placed)
     {
         using var _ = no_grad();
         using var pred = flatLogits.argmax(dim: 1);
-        using var placedMask = flatTargets.ne(0); // != None
+        using var placedMask = flatTargets.ne((long)TaikoToken.None).logical_and(flatTargets.lt((long)TaikoToken.RollHold));
         using var hit = pred.eq(flatTargets).logical_and(placedMask);
         correct += hit.sum().item<long>();
         placed += placedMask.sum().item<long>();

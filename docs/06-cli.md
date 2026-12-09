@@ -81,7 +81,8 @@ thin for style learning.
 
 Train the author-style model on a built dataset (TorchSharp). Writes `model.dat` and a
 `model.dat.json` sidecar after every epoch that beats the best so far (lowest loss); a worse epoch is reported
-and leaves the file alone, so the file always holds the best model of the run.
+and leaves the file alone, so the file always holds the best model of the run. New models place drum rolls and
+swells; a dataset built before they were supported has none, and `train` says so — rebuild it first.
 
 | Option | Effect |
 |--------|--------|

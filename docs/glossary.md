@@ -55,7 +55,12 @@ that puts every supported subdivision on a whole tick.
 **Rhythm grid** — the analysis output: the timing segments plus the quantized onsets.
 
 **Don / kat / finisher** — taiko note types. Don = red (center), kat = blue (rim); each has a large
-"finisher" variant. Five tokens: `None`, `Don`, `Kat`, `LargeDon`, `LargeKat`.
+"finisher" variant.
+
+**Drum roll / swell** — the held objects: a drum roll (yellow bar) is hit as often as you like until it ends; a
+swell (spinner, denden) needs a set number of alternating hits. Each is a start token and one hold token per
+tick to its end, so the tokens are `None`, the four hits, `DrumRoll`, `LargeDrumRoll`, `Swell`, `RollHold`,
+`SwellHold`.
 
 **Token grid** — the per-tick timeline spanning all timing segments; converts a global tick index to a
 time and back.

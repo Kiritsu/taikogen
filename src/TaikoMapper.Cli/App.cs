@@ -278,12 +278,14 @@ internal static class App
         Console.WriteLine($"loading dataset from {dir} ...");
         var dataset = TaikoDataset.Load(dir, window, stride, Console.WriteLine);
         Console.WriteLine($"dataset: {dataset.Windows.Count} windows · {dataset.AuthorCount} authors · {dataset.FeatureCount} features");
+        if (!dataset.Windows.Any(w => w.Tokens.Any(t => TaikoTokens.IsRollStart((TaikoToken)t))))
+            Console.WriteLine("note: the dataset has no drum rolls or swells (built before they were supported?) — rebuild it with `dataset` for a model that places them.");
 
         const int dModel = 128, dHidden = 128, layers = 1;
-        var model = new TaikoStyleModel(dataset.FeatureCount, dataset.AuthorCount, dModel, dHidden, layers);
+        var model = new TaikoStyleModel(dataset.FeatureCount, dataset.AuthorCount, dModel, dHidden, layers, TaikoTokens.Count);
         var config = new ModelConfig(
             dataset.FeatureCount, dataset.TicksPerBeat, dModel, dHidden, layers,
-            new Dictionary<string, int>(dataset.Authors), MapFeatureExtractor.FeatureNames);
+            new Dictionary<string, int>(dataset.Authors), MapFeatureExtractor.FeatureNames) { Vocab = TaikoTokens.Count };
 
         Console.WriteLine($"training: {options.Epochs} epochs · batch {options.BatchSize} · {dataset.Windows.Count / options.BatchSize + 1} batches/epoch · device {deviceLabel} · checkpoints → {outPath} ...");
 
@@ -380,7 +382,9 @@ internal static class App
         var don = chart.Notes.Count(n => n.Color == TaikoColor.Don);
         var kat = chart.Notes.Count(n => n.Color == TaikoColor.Kat);
         var finishers = chart.Notes.Count(n => n.IsFinisher);
-        return $"({don} don, {kat} kat, {finishers} finishers)";
+        var drumRolls = chart.Rolls.Count(r => r.Kind == RollKind.DrumRoll);
+        var swells = chart.Rolls.Count(r => r.Kind == RollKind.Swell);
+        return $"({don} don, {kat} kat, {finishers} finishers, {drumRolls} drum rolls, {swells} swells)";
     }
 
     private static void DumpGrid(RhythmGrid grid)

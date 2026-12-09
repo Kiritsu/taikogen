@@ -16,10 +16,11 @@ namespace TaikoMapper.Ml.Runtime;
 /// </remarks>
 public sealed class StyleModelRuntime
 {
-    public const int Vocab = StyleModelWeights.Vocab;
+    /// <summary>Number of output tokens (see <see cref="StyleModelWeights.Vocab"/>).</summary>
+    public int Vocab => Weights.Vocab;
 
     /// <summary>"Previous token" fed at the first tick (start of sequence).</summary>
-    public const int Bos = Vocab;
+    public int Bos => Weights.Vocab;
 
     public StyleModelRuntime(StyleModelWeights weights)
     {

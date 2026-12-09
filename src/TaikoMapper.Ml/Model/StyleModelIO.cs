@@ -1,5 +1,6 @@
 using System.Text.Json;
 using static TorchSharp.torch;
+using TaikoMapper.Ml.Representation;
 
 namespace TaikoMapper.Ml.Model;
 
@@ -18,6 +19,9 @@ public sealed record ModelConfig(
     string[] FeatureNames)
 {
     public int AuthorCount => Authors.Count;
+
+    /// <summary>The model's vocabulary size; configs written before drum rolls and swells don't say, and are 5.</summary>
+    public int Vocab { get; init; } = TaikoTokens.HitsOnly;
 }
 
 /// <summary>Saves/loads a <see cref="TaikoStyleModel"/> as weights (<c>.dat</c>) plus a <c>.json</c> config sidecar.</summary>
@@ -45,7 +49,7 @@ public static class StyleModelIo
     public static (TaikoStyleModel model, ModelConfig config) Load(string path, Device? device = null)
     {
         var config = LoadConfig(path);
-        var model = new TaikoStyleModel(config.FeatureCount, config.AuthorCount, config.DModel, config.DHidden, config.Layers);
+        var model = new TaikoStyleModel(config.FeatureCount, config.AuthorCount, config.DModel, config.DHidden, config.Layers, config.Vocab);
         model.load(path); // weights load onto CPU
         if (device is not null)
             model.MoveTo(device);

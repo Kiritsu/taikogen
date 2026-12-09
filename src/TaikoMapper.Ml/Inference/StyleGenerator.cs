@@ -77,6 +77,7 @@ public sealed class StyleGenerator
         cancellationToken.ThrowIfCancellationRequested();
 
         var decoder = model.CreateDecoder(authorId < 0 ? model.GenericStyleVector() : model.StyleVector(authorId));
+        var transitions = TaikoTokens.Transitions(model.Vocab); // rolls stay well-formed; null for hits-only models
         var authorName = authorId < 0
             ? "generic"
             : config.Authors.FirstOrDefault(kv => kv.Value == authorId).Key ?? "model";
@@ -91,7 +92,7 @@ public sealed class StyleGenerator
             if (rated.TryGetValue((conditioning, minGapMs, maxNotes), out var known))
                 return known;
             if (!decoded.TryGetValue(conditioning, out var tokens))
-                decoded[conditioning] = tokens = DecodeTokens(song, decoder, conditioning, options);
+                decoded[conditioning] = tokens = DecodeTokens(song, decoder, transitions, conditioning, options);
 
             var final = minGapMs > 0 || maxNotes != int.MaxValue
                 ? NoteThinner.Thin(tokens, song.TickTimesMs, song.MetricLevels, song.OnsetStrength, minGapMs, maxNotes)
@@ -285,7 +286,7 @@ public sealed class StyleGenerator
     }
 
     /// <summary>Decodes the song at one conditioning value and applies the playability guards.</summary>
-    private TaikoToken[] DecodeTokens(SongAnalysis song, StyleDecoder decoder, double conditioning, GenerationOptions options)
+    private TaikoToken[] DecodeTokens(SongAnalysis song, StyleDecoder decoder, bool[]? transitions, double conditioning, GenerationOptions options)
     {
         if (options.Dynamics == 0.0)
             MapFeatureExtractor.SetDifficulty(song.Features, conditioning);
@@ -293,7 +294,7 @@ public sealed class StyleGenerator
             for (var t = 0; t < song.Features.Length; t++)
                 MapFeatureExtractor.SetDifficulty(song.Features[t], conditioning * Math.Exp(options.Dynamics * song.SectionLoudness[t]));
 
-        var ids = decoder.Decode(song.Features, options.Temperature, options.Seed);
+        var ids = decoder.Decode(song.Features, options.Temperature, options.Seed, transitions);
         var tokens = new TaikoToken[ids.Length];
         for (var t = 0; t < ids.Length; t++)
             tokens[t] = (TaikoToken)ids[t];

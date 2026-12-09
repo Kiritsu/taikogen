@@ -20,7 +20,7 @@ feature extractor, and the decoder all agree on the timeline — even across a t
 
 ## 3.2 Tokens
 
-The vocabulary ([`TaikoToken`](../src/TaikoMapper.Ml/Representation/TaikoToken.cs)) is five values:
+The vocabulary ([`TaikoToken`](../src/TaikoMapper.Ml/Representation/TaikoToken.cs)) is ten values:
 
 | Token | Meaning |
 |-------|---------|
@@ -29,13 +29,28 @@ The vocabulary ([`TaikoToken`](../src/TaikoMapper.Ml/Representation/TaikoToken.c
 | `Kat` | small blue (rim) note |
 | `LargeDon` | large red ("finisher") |
 | `LargeKat` | large blue ("finisher") |
+| `DrumRoll` | a drum roll (yellow bar: hit as often as you like) starts here |
+| `LargeDrumRoll` | a large drum roll starts here |
+| `Swell` | a swell (spinner/denden: alternate don and kat a set number of times) starts here |
+| `RollHold` | inside a drum roll — it lasts at least until this tick |
+| `SwellHold` | inside a swell |
 
 A whole map is therefore a flat array of tokens, one per grid tick, mostly `None` with notes sprinkled
-on. [`MapTokenizer`](../src/TaikoMapper.Ml/Representation/MapTokenizer.cs) converts between this array and a
-[`TaikoChart`](../src/TaikoMapper.Domain/Chart/TaikoChart.cs) (the list of placed notes). Encoding snaps each
-note to its tick; decoding emits a note at each non-`None` tick's time. Because every note already sits
-on a tick, `decode(encode(chart))` reproduces the chart exactly — including across tempo changes. (Rolls
-and spinners aren't in the vocabulary yet; the model places the five hit types.)
+on. A roll is its start token followed by one hold per tick up to the tick it ends on, so the token before
+always tells the model whether it is inside one, and where a roll ends is just where the holds stop.
+
+[`MapTokenizer`](../src/TaikoMapper.Ml/Representation/MapTokenizer.cs) converts between this array and a
+[`TaikoChart`](../src/TaikoMapper.Domain/Chart/TaikoChart.cs) (the placed notes and rolls). Encoding snaps each
+note, and each roll's start and end, to its tick; decoding emits a note at each hit token's time and a roll from
+each start to the last of its holds. Because everything already sits on a tick, `decode(encode(chart))`
+reproduces the chart exactly — including across tempo changes. Two things are left out on encoding: rolls shorter
+than ⅛ beat (zero-length sliders some maps use as gimmicks — about one drum roll in seven in the corpus) and the
+part of a roll that would cover a note (rare: the ranking rules want a gap after a roll).
+
+The rolls come from osu!'s own taiko conversion of the map
+([`TaikoChartExtractor`](../src/TaikoMapper.Beatmap/Conversion/TaikoChartExtractor.cs)): a slider is a drum roll
+and a spinner a swell, with the durations the game gives them. Models trained before rolls know only the first
+five tokens; they still load and generate (without rolls).
 
 The token + grid bundle is a [`TokenizedMap`](../src/TaikoMapper.Ml/Representation/TokenizedMap.cs): the author id, the
 timing segments, the ticks-per-beat, the per-segment tick counts, and the tokens.

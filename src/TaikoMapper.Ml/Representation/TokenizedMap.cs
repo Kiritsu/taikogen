@@ -29,8 +29,11 @@ public sealed record TokenizedMap(
     /// <summary>Number of grid ticks (sequence length).</summary>
     public int Length => Tokens.Count;
 
-    /// <summary>Number of ticks that carry a note (everything but <see cref="TaikoToken.None"/>).</summary>
-    public int NoteCount => Tokens.Count(t => t != TaikoToken.None);
+    /// <summary>Number of hits (don/kat circles).</summary>
+    public int NoteCount => Tokens.Count(TaikoTokens.IsHit);
+
+    /// <summary>Number of drum rolls and swells.</summary>
+    public int RollCount => Tokens.Count(TaikoTokens.IsRollStart);
 
     /// <summary>The tick timeline this map sits on.</summary>
     internal TokenGrid Grid() => TokenGrid.FromCounts(Segments, TicksPerBeat, SegmentTickCounts);

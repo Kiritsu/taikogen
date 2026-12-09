@@ -57,9 +57,9 @@ public class StyleModelRuntimeTests
         var rng = new Random(3);
         var features = TorchReference.RandomFeatures(length, Features, seed: 5);
         var previous = new long[length];
-        previous[0] = TaikoStyleModel.Bos;
+        previous[0] = model.Bos;
         for (var t = 1; t < length; t++)
-            previous[t] = rng.Next(TaikoStyleModel.Vocab);
+            previous[t] = rng.Next(model.Vocab);
 
         float[] expected;
         using (no_grad())
@@ -73,9 +73,9 @@ public class StyleModelRuntimeTests
         }
 
         var decoder = runtime.CreateDecoder(authorId < 0 ? runtime.GenericStyleVector() : runtime.StyleVector(authorId));
-        var actual = new float[length * StyleModelRuntime.Vocab];
+        var actual = new float[length * runtime.Vocab];
         for (var t = 0; t < length; t++)
-            decoder.Step(features[t], (int)previous[t], actual.AsSpan(t * StyleModelRuntime.Vocab, StyleModelRuntime.Vocab));
+            decoder.Step(features[t], (int)previous[t], actual.AsSpan(t * runtime.Vocab, runtime.Vocab));
 
         Assert.That(actual, Is.EqualTo(expected).Within(1e-4f));
     }

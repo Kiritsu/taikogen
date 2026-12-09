@@ -26,12 +26,12 @@ public sealed class StyleDecoder
         _state = new float[_hidden];
         _inputGates = new float[gates];
         _hiddenGates = new float[gates];
-        _tokenGates = new float[(StyleModelRuntime.Vocab + 1) * gates];
+        _tokenGates = new float[(w.Vocab + 1) * gates];
 
         // Everything the GRU's input side sees except the features is fixed per previous token.
         var d = w.DModel;
         var constant = new double[d];
-        for (var token = 0; token <= StyleModelRuntime.Vocab; token++)
+        for (var token = 0; token <= w.Vocab; token++)
         {
             var embedding = w.TokenEmbedding.AsSpan(token * d, d);
             for (var k = 0; k < d; k++)
@@ -58,7 +58,7 @@ public sealed class StyleDecoder
     /// <summary>
     /// Advances one tick: feeds this tick's <paramref name="features"/> and the token emitted on the tick
     /// before (<see cref="StyleModelRuntime.Bos"/> at the first tick), and writes this tick's token
-    /// <paramref name="logits"/> ([Vocab]).
+    /// <paramref name="logits"/> ([<see cref="StyleModelRuntime.Vocab"/>]).
     /// </summary>
     public void Step(ReadOnlySpan<float> features, int previousToken, Span<float> logits)
     {
@@ -66,9 +66,9 @@ public sealed class StyleDecoder
         if (features.Length != w.FeatureCount)
             throw new ArgumentException($"Expected {w.FeatureCount} features, got {features.Length}.", nameof(features));
         ArgumentOutOfRangeException.ThrowIfNegative(previousToken);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(previousToken, StyleModelRuntime.Bos);
-        if (logits.Length != StyleModelRuntime.Vocab)
-            throw new ArgumentException($"Expected room for {StyleModelRuntime.Vocab} logits.", nameof(logits));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(previousToken, w.Vocab);
+        if (logits.Length != w.Vocab)
+            throw new ArgumentException($"Expected room for {w.Vocab} logits.", nameof(logits));
 
         var h = _hidden;
         var gates = 3 * h;
@@ -100,27 +100,44 @@ public sealed class StyleDecoder
     /// <summary>
     /// Decodes a whole sequence from the start state, feeding each sampled token back in: temperature
     /// sampling with a <see cref="Random"/> seeded by <paramref name="seed"/> — the same procedure, and the
-    /// same random draws, as the TorchSharp generator. Returns token ids (0 = none … 4 = large kat).
+    /// same random draws, as the TorchSharp generator. Returns token ids.
     /// </summary>
-    public int[] Decode(IReadOnlyList<float[]> features, double temperature, int seed)
+    /// <param name="allowed">
+    /// Optional: which token may follow which, [Vocab + 1, Vocab] row-major (row = previous token, the last row the
+    /// start of the sequence). A token not allowed after the previous one is never sampled; the rest share its
+    /// probability. Null lets anything follow anything.
+    /// </param>
+    public int[] Decode(IReadOnlyList<float[]> features, double temperature, int seed, bool[]? allowed = null)
     {
         ArgumentNullException.ThrowIfNull(features);
+        var vocab = _runtime.Vocab;
+        if (allowed is not null && allowed.Length != (vocab + 1) * vocab)
+            throw new ArgumentException($"Expected a {vocab + 1} × {vocab} table of allowed transitions.", nameof(allowed));
         Reset();
 
         var rng = new Random(seed);
         var temp = (float)Math.Max(temperature, 1e-3);
-        Span<float> logits = stackalloc float[StyleModelRuntime.Vocab];
-        Span<float> probs = stackalloc float[StyleModelRuntime.Vocab];
+        Span<float> logits = stackalloc float[vocab];
+        Span<float> probs = stackalloc float[vocab];
 
         var tokens = new int[features.Count];
-        var previous = StyleModelRuntime.Bos;
+        var previous = _runtime.Bos;
         for (var t = 0; t < tokens.Length; t++)
         {
             Step(features[t], previous, logits);
+            if (allowed is not null)
+                Mask(logits, allowed.AsSpan(previous * vocab, vocab));
             Softmax(logits, temp, probs);
             previous = tokens[t] = Sample(probs, rng);
         }
         return tokens;
+    }
+
+    private static void Mask(Span<float> logits, ReadOnlySpan<bool> allowed)
+    {
+        for (var i = 0; i < logits.Length; i++)
+            if (!allowed[i])
+                logits[i] = float.NegativeInfinity;
     }
 
     private static void Softmax(ReadOnlySpan<float> logits, float temperature, Span<float> probs)
@@ -146,6 +163,9 @@ public sealed class StyleDecoder
             if (r <= acc)
                 return i;
         }
-        return probs.Length - 1;
+        for (var i = probs.Length - 1; i > 0; i--) // rounding left r past the total: the last token that can occur
+            if (probs[i] > 0)
+                return i;
+        return 0;
     }
 }

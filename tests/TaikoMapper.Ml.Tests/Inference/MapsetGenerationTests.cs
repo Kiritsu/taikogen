@@ -116,8 +116,53 @@ public class MapsetGenerationTests
             new StyleGenerator(FakeRating).GenerateMapset(_audio, model, wrong, -1, [new(3.0)]));
     }
 
+    [Test]
+    public void Generated_rolls_are_well_formed()
+    {
+        // A random head that likes starting rolls: whatever it samples, every roll must come out whole.
+        var (model, config) = RandomModel(seed: 6, rollHeavy: true);
+
+        var set = new StyleGenerator(FakeRating).GenerateMapset(_audio, model, config, -1, [new(3.0)], new GenerationOptions(Seed: 2));
+        var chart = set[0].Chart;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(chart.Rolls, Is.Not.Empty);
+            Assert.That(chart.Rolls.All(r => r.EndMs > r.StartMs), Is.True);
+            Assert.That(chart.Rolls.Zip(chart.Rolls.Skip(1)).All(p => p.First.EndMs < p.Second.StartMs), Is.True, "rolls don't overlap");
+            Assert.That(chart.Notes.Any(n => chart.Rolls.Any(r => n.TimeMs >= r.StartMs && n.TimeMs <= r.EndMs)), Is.False, "no note inside a roll");
+        });
+    }
+
+    [Test]
+    public void A_model_trained_before_rolls_still_generates()
+    {
+        var (model, config) = RandomModel(seed: 7, vocab: TaikoTokens.HitsOnly);
+
+        var set = new StyleGenerator(FakeRating).GenerateMapset(_audio, model, config, -1, [new(3.0)]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(model.Vocab, Is.EqualTo(5));
+            Assert.That(set[0].Chart.NoteCount, Is.GreaterThan(0));
+            Assert.That(set[0].Chart.Rolls, Is.Empty);
+        });
+    }
+
+    [Test]
+    public void A_config_written_before_rolls_reads_as_five_tokens()
+    {
+        var json = """{"FeatureCount":3,"TicksPerBeat":48,"DModel":4,"DHidden":4,"Layers":1,"Authors":{"a":0},"FeatureNames":["x","y","z"]}""";
+
+        var config = System.Text.Json.JsonSerializer.Deserialize<ModelConfig>(json)!;
+
+        Assert.That(config.Vocab, Is.EqualTo(TaikoTokens.HitsOnly));
+    }
+
     /// <param name="dense">Bias the head hard against "no note", so nearly every tick gets one.</param>
-    private static (StyleModelRuntime Model, ModelConfig Config) RandomModel(int seed, bool dense = false)
+    /// <param name="vocab">Tokens the head predicts: the full set, or <see cref="TaikoTokens.HitsOnly"/> for a model trained before rolls.</param>
+    /// <param name="rollHeavy">Bias the head towards starting and holding rolls.</param>
+    private static (StyleModelRuntime Model, ModelConfig Config) RandomModel(int seed, bool dense = false, int vocab = TaikoTokens.Count, bool rollHeavy = false)
     {
         var rng = new Random(seed);
         float[] Uniform(int length, float scale) =>
@@ -125,21 +170,26 @@ public class MapsetGenerationTests
 
         var features = MapFeatureExtractor.FeatureNames.Length;
         const int authors = 2;
-        var headBias = Uniform(StyleModelWeights.Vocab, 0.5f);
+        var headBias = Uniform(vocab, 0.5f);
         if (dense)
             headBias[(int)TaikoToken.None] = -10f;
+        if (rollHeavy)
+        {
+            headBias[(int)TaikoToken.DrumRoll] = headBias[(int)TaikoToken.Swell] = 2f;
+            headBias[(int)TaikoToken.RollHold] = headBias[(int)TaikoToken.SwellHold] = 3f;
+        }
 
         var weights = new StyleModelWeights(
             features, DModel, DHidden, authors,
             Uniform(DModel * features, 0.5f), Uniform(DModel, 0.5f),
-            Uniform(authors * DModel, 1f), Uniform((StyleModelWeights.Vocab + 1) * DModel, 1f),
+            Uniform(authors * DModel, 1f), Uniform((vocab + 1) * DModel, 1f),
             Uniform(3 * DHidden * DModel, 0.25f), Uniform(3 * DHidden * DHidden, 0.25f),
             Uniform(3 * DHidden, 0.25f), Uniform(3 * DHidden, 0.25f),
-            Uniform(StyleModelWeights.Vocab * DHidden, 0.5f), headBias);
+            Uniform(vocab * DHidden, 0.5f), headBias);
 
         var config = new ModelConfig(
             features, MapTokenizer.DefaultTicksPerBeat, DModel, DHidden, 1,
-            new Dictionary<string, int> { ["alice"] = 0, ["bob"] = 1 }, MapFeatureExtractor.FeatureNames);
+            new Dictionary<string, int> { ["alice"] = 0, ["bob"] = 1 }, MapFeatureExtractor.FeatureNames) { Vocab = vocab };
         return (new StyleModelRuntime(weights), config);
     }
 

@@ -7,8 +7,11 @@ namespace TaikoMapper.Ml.Runtime.Weights;
 /// </summary>
 public sealed class StyleModelWeights
 {
-    /// <summary>Number of output tokens (none, don, kat, large don, large kat).</summary>
-    public const int Vocab = 5;
+    /// <summary>
+    /// Number of output tokens, read from the head: 10 with drum rolls and swells, 5 (none, don, kat, large don,
+    /// large kat) for models trained before them.
+    /// </summary>
+    public int Vocab { get; }
 
     public int FeatureCount { get; }
     public int DModel { get; }
@@ -47,7 +50,11 @@ public sealed class StyleModelWeights
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(dModel);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(dHidden);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(authorCount);
+        ArgumentNullException.ThrowIfNull(headBias);
+        if (headBias.Length < 2)
+            throw new InvalidDataException($"The head predicts {headBias.Length} tokens; expected at least 2.");
 
+        Vocab = headBias.Length;
         FeatureCount = featureCount;
         DModel = dModel;
         DHidden = dHidden;

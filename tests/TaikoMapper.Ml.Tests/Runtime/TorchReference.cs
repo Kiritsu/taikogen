@@ -19,7 +19,7 @@ internal static class TorchReference
         var style = authorId < 0 ? model.GenericStyleVector() : model.StyleVector(authorId);
 
         Tensor? h = null;
-        var prev = TaikoStyleModel.Bos;
+        var prev = model.Bos;
         for (var t = 0; t < features.Length; t++)
         {
             using var scope = NewDisposeScope();
@@ -27,7 +27,7 @@ internal static class TorchReference
             using var prevT = tensor([prev]).reshape(1, 1);
 
             var (logits, hN) = model.RunSequenceWithStyle(featT, style, prevT, h);
-            var probs = (logits.reshape(TaikoStyleModel.Vocab) / temp).softmax(0).data<float>().ToArray();
+            var probs = (logits.reshape(model.Vocab) / temp).softmax(0).data<float>().ToArray();
 
             var token = Sample(probs, rng);
             tokens[t] = token;

@@ -10,15 +10,18 @@ namespace TaikoMapper.Ml.Model;
 /// predicted from the per-tick conditioning features, the author embedding (style), AND an
 /// embedding of the <i>previously emitted</i> token — so the model can learn colour-pattern
 /// dependencies (don/kat runs, inversions) that audio alone doesn't determine. A GRU gives
-/// left-to-right context; a linear head predicts the 5-token vocabulary. CPU libtorch backend.
+/// left-to-right context; a linear head predicts the token vocabulary. CPU libtorch backend.
 /// </summary>
 public sealed class TaikoStyleModel : Module<Tensor, Tensor, Tensor, Tensor>
 {
-    /// <summary>Vocabulary size = number of <see cref="TaikoToken"/> values.</summary>
-    public const int Vocab = 5;
+    /// <summary>
+    /// Vocabulary size: <see cref="TaikoTokens.Count"/> for new models, <see cref="TaikoTokens.HitsOnly"/> for ones
+    /// trained before drum rolls and swells.
+    /// </summary>
+    public int Vocab { get; }
 
     /// <summary>"Previous token" id fed at the first tick (start-of-sequence).</summary>
-    public const long Bos = Vocab;
+    public long Bos => Vocab;
 
     private readonly Linear _featProj;
     private readonly Embedding _authorEmb;
@@ -42,9 +45,11 @@ public sealed class TaikoStyleModel : Module<Tensor, Tensor, Tensor, Tensor>
         _to(probe, false);
     }
 
-    public TaikoStyleModel(int featureCount, int numAuthors, int dModel = 128, int dHidden = 128, int layers = 1)
+    public TaikoStyleModel(int featureCount, int numAuthors, int dModel = 128, int dHidden = 128, int layers = 1, int vocab = TaikoTokens.Count)
         : base(nameof(TaikoStyleModel))
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(vocab, TaikoTokens.HitsOnly);
+        Vocab = vocab;
         _featProj = Linear(featureCount, dModel);
         _authorEmb = Embedding(numAuthors, dModel);
         _tokenEmb = Embedding(Vocab + 1, dModel); // +1 for BOS

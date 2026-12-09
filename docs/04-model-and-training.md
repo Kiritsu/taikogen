@@ -8,7 +8,7 @@ plain C# ([`TaikoMapper.Ml.Runtime`](../src/TaikoMapper.Ml.Runtime), see [docs/0
 ## 4.1 The network
 
 [`TaikoStyleModel`](../src/TaikoMapper.Ml/Model/TaikoStyleModel.cs) predicts, for each grid tick, a probability
-over the five tokens. It's small and autoregressive — each tick's prediction depends on the audio
+over the [tokens](03-representation.md#32-tokens). It's small and autoregressive — each tick's prediction depends on the audio
 features there, the chosen style, **and the previously emitted token**, so it can learn color patterns
 (don/kat runs, kat doublets, color inversions) that the audio alone doesn't determine.
 
@@ -19,7 +19,7 @@ layer:
 x = featureProjection(features)        # the per-tick audio/metrical features → a hidden vector
   + styleEmbedding(author)             # "who is mapping this" (the style)
   + tokenEmbedding(previousToken)      # what was placed on the tick before
-GRU(x)  →  Linear  →  logits over {None, Don, Kat, LargeDon, LargeKat}
+GRU(x)  →  Linear  →  logits over the 10 tokens (5 for models from before drum rolls and swells)
 ```
 
 A **GRU** (gated recurrent unit) carries left-to-right context, so the prediction at a tick is informed
@@ -75,8 +75,10 @@ in ordinary RAM.
   compounding its own errors.
 - **Class-weighted loss.** The vast majority of ticks are `None`, so a naive model would just predict
   "no note" everywhere. The cross-entropy loss **down-weights `None`** so placing notes is worth
-  learning; the four placed tokens keep equal weight, so their natural proportions (and the rarity of
-  finishers) are preserved.
+  learning; the placed tokens (hits and roll starts) keep equal weight, so their natural proportions (and
+  the rarity of finishers and rolls) are preserved. A roll's hold ticks are filler like `None` and get its
+  weight, so where a roll ends — a hold against the `None` after it — is learned at its natural odds.
+  The epoch line's *placed-acc* is the accuracy on hit and roll-start ticks.
 - **Adam** optimizer with **gradient clipping** (the gradient's norm is capped at 1.0; the epoch line reports how
   many batches it caught). Without it, a full-corpus run blew up in its fourth epoch (loss 0.152 → 0.197,
   placed-acc 63.9 % → 56.4 %).

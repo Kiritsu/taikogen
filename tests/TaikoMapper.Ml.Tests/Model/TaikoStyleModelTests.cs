@@ -2,6 +2,7 @@ using NUnit.Framework;
 using TaikoMapper.Ml.Model;
 using TorchSharp;
 using static TorchSharp.torch;
+using TaikoMapper.Ml.Representation;
 
 namespace TaikoMapper.Ml.Tests.Model;
 
@@ -32,10 +33,10 @@ public class TaikoStyleModelTests
 
         using var features = randn(2, 16, 7);
         using var authors = tensor(new long[] { 0, 2 });
-        using var prev = randint(TaikoStyleModel.Vocab + 1, new long[] { 2, 16 }).to(ScalarType.Int64);
+        using var prev = randint(TaikoTokens.Count + 1, new long[] { 2, 16 }).to(ScalarType.Int64);
         using var logits = model.forward(features, authors, prev);
 
-        Assert.That(logits.shape, Is.EqualTo(new long[] { 2, 16, TaikoStyleModel.Vocab }));
+        Assert.That(logits.shape, Is.EqualTo(new long[] { 2, 16, TaikoTokens.Count }));
     }
 
     [Test]
@@ -51,7 +52,7 @@ public class TaikoStyleModelTests
         using var _ = no_grad();
         using var features = randn(1, t, f);
         using var author = tensor(new long[] { 1 });
-        using var prev = randint(TaikoStyleModel.Vocab + 1, new long[] { 1, t }).to(ScalarType.Int64);
+        using var prev = randint(TaikoTokens.Count + 1, new long[] { 1, t }).to(ScalarType.Int64);
 
         using var full = model.forward(features, author, prev); // [1,t,V]
 
@@ -87,14 +88,14 @@ public class TaikoStyleModelTests
         using var mean = (a0 + a1 + a2) / 3.0;
 
         using var features = randn(1, 5, 7);
-        using var prev = randint(TaikoStyleModel.Vocab + 1, new long[] { 1, 5 }).to(ScalarType.Int64);
+        using var prev = randint(TaikoTokens.Count + 1, new long[] { 1, 5 }).to(ScalarType.Int64);
         var (logits, hN) = model.RunSequenceWithStyle(features, generic, prev, null);
 
         Assert.Multiple(() =>
         {
             Assert.That(generic.shape, Is.EqualTo(new long[] { 16 }), "style vector is [dModel]");
             Assert.That((generic - mean).abs().max().item<float>(), Is.LessThan(1e-5f), "generic = mean of author embeddings");
-            Assert.That(logits.shape, Is.EqualTo(new long[] { 1, 5, TaikoStyleModel.Vocab }), "decodes without an author id");
+            Assert.That(logits.shape, Is.EqualTo(new long[] { 1, 5, TaikoTokens.Count }), "decodes without an author id");
         });
 
         logits.Dispose();
@@ -109,8 +110,8 @@ public class TaikoStyleModelTests
 
         using var features = randn(b, w, f);
         using var authors = tensor(new long[] { 0, 1, 0, 1 });
-        using var targets = randint(TaikoStyleModel.Vocab, new long[] { b, w }).to(ScalarType.Int64);
-        using var prev = randint(TaikoStyleModel.Vocab + 1, new long[] { b, w }).to(ScalarType.Int64);
+        using var targets = randint(TaikoTokens.Count, new long[] { b, w }).to(ScalarType.Int64);
+        using var prev = randint(TaikoTokens.Count + 1, new long[] { b, w }).to(ScalarType.Int64);
 
         var model = new TaikoStyleModel(f, numAuthors: 2, dModel: 64, dHidden: 64);
         var optimizer = optim.Adam(model.parameters(), lr: 0.01);
@@ -121,7 +122,7 @@ public class TaikoStyleModelTests
         for (var step = 0; step < 80; step++)
         {
             using IDisposable scope = NewDisposeScope();
-            var logits = model.forward(features, authors, prev).reshape(b * w, TaikoStyleModel.Vocab);
+            var logits = model.forward(features, authors, prev).reshape(b * w, TaikoTokens.Count);
             var l = loss.forward(logits, targets.reshape(b * w));
             optimizer.zero_grad();
             l.backward();

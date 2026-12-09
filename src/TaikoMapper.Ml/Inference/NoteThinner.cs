@@ -8,6 +8,8 @@ namespace TaikoMapper.Ml.Inference;
 /// within a level) — and one is kept only if no kept note lies closer than a minimum gap. The result
 /// stays on the beat structure with regular spacing, as easy difficulties are, and gets sparser as the
 /// gap grows. Used when even the model's easiest setting overshoots an easy target (fast songs).
+/// Drum rolls and swells are kept as they are (easy difficulties have them too), and notes keep the same
+/// gap from them as from each other.
 /// </summary>
 public static class NoteThinner
 {
@@ -71,14 +73,23 @@ public static class NoteThinner
             return result;
         }
 
+        var kept = new bool[tokens.Count];
+        for (var t = 0; t < tokens.Count; t++)
+        {
+            if (TaikoTokens.IsRollStart(tokens[t]) || TaikoTokens.IsHold(tokens[t]))
+            {
+                kept[t] = true;
+                result[t] = tokens[t];
+            }
+        }
+
         var candidates = Enumerable.Range(0, tokens.Count)
-            .Where(t => tokens[t] != TaikoToken.None)
+            .Where(t => TaikoTokens.IsHit(tokens[t]))
             .OrderBy(t => metricLevels[t])
             .ThenByDescending(t => tokens[t] is TaikoToken.LargeDon or TaikoToken.LargeKat)
             .ThenByDescending(t => onsetStrength[t])
             .ThenBy(t => t);
 
-        var kept = new bool[tokens.Count];
         var keptCount = 0;
         foreach (var tick in candidates)
         {

@@ -29,17 +29,29 @@ public sealed class TempoEstimator
     /// faster tempo that correlates better wins: at 0.80 a quarter of osu! songs came out at double their BPM
     /// (500-set sample: same BPM 62% → 86%, doubled 30% → 8%).
     /// </param>
-    public TempoEstimator(double minBpm = 100, double maxBpm = 330, double priorCenterBpm = 180, double priorWidth = 0.9, double octaveKeepFraction = 1.10)
+    /// <param name="ratioCheckBeats">
+    /// The chosen tempo is compared with 3/2, 2/3, 4/3 and 3/4 of it by their autocorrelation at 1 to this many beats,
+    /// and the best kept (0 turns the check off). A single lag can't tell 250 BPM from 167: at 167 a beat and a half
+    /// apart also correlates, and the prior favours it. Across eight beats only the right tempo keeps lining up (it
+    /// fixed 22 of the 26 songs of a 554-song sample read at such a ratio, and broke 3).
+    /// </param>
+    public TempoEstimator(double minBpm = 100, double maxBpm = 330, double priorCenterBpm = 180, double priorWidth = 0.9, double octaveKeepFraction = 1.10, int ratioCheckBeats = 8)
     {
         if (minBpm <= 0 || maxBpm <= minBpm)
             throw new ArgumentException("Require 0 < minBpm < maxBpm.");
+        ArgumentOutOfRangeException.ThrowIfNegative(ratioCheckBeats);
 
         _minBpm = minBpm;
         _maxBpm = maxBpm;
         _priorCenterBpm = priorCenterBpm;
         _priorWidth = priorWidth;
         _octaveKeepFraction = octaveKeepFraction;
+        _ratioCheckBeats = ratioCheckBeats;
     }
+
+    private readonly int _ratioCheckBeats;
+
+    private static readonly double[] ThreeRatios = [1.5, 2.0 / 3.0, 4.0 / 3.0, 0.75];
 
     public TempoResult Estimate(OnsetEnvelope odf)
     {
@@ -91,8 +103,77 @@ public sealed class TempoEstimator
         var refinedLag = PeakInterpolation.Refine(weighted, bestLag, lagMin, lagMax);
         var chosenBpm = 60.0 * frameRate / refinedLag;
         var confidence = Math.Clamp(correlation[bestLag], 0.0, 1.0);
+        chosenBpm = CheckThreeRatios(d, mean, variance, frameRate, chosenBpm);
 
         return new TempoResult(chosenBpm, confidence, BuildCandidates(chosenBpm, confidence));
+    }
+
+    /// <summary>Returns whichever of <paramref name="bpm"/> and its in-range 3-ratios lines up best over several beats.</summary>
+    private double CheckThreeRatios(double[] d, double mean, double variance, double frameRate, double bpm)
+    {
+        if (_ratioCheckBeats == 0)
+            return bpm;
+
+        var candidates = ThreeRatios.Select(r => bpm * r).Where(c => c >= _minBpm && c <= _maxBpm).Prepend(bpm).ToArray();
+        // Every candidate is scored over the same number of beats, as many as the slowest leaves half the signal for.
+        var slowestPeriod = 60.0 * frameRate / candidates.Min();
+        var beats = Math.Min(_ratioCheckBeats, (int)((d.Length / 2 - 1) / slowestPeriod));
+        if (beats < 2)
+            return bpm;
+
+        var best = bpm;
+        var bestScore = BeatComb(d, mean, variance, 60.0 * frameRate / bpm, beats);
+        foreach (var candidate in candidates.Skip(1))
+        {
+            var score = BeatComb(d, mean, variance, 60.0 * frameRate / candidate, beats);
+            if (score > bestScore)
+            {
+                best = candidate;
+                bestScore = score;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// How well a beat every <paramref name="periodFrames"/> lines up across <paramref name="flux"/>: the mean normalised
+    /// autocorrelation at 1…<paramref name="beats"/> periods. Higher is a clearer beat; 0 or less, none at that period.
+    /// </summary>
+    internal static double BeatStrength(ReadOnlySpan<double> flux, double periodFrames, int beats)
+    {
+        if (flux.Length < 4 || periodFrames <= 0 || beats < 1 || beats * periodFrames + 1 >= flux.Length)
+            return 0.0;
+        var mean = 0.0;
+        foreach (var v in flux)
+            mean += v;
+        mean /= flux.Length;
+        var variance = 0.0;
+        foreach (var v in flux)
+            variance += (v - mean) * (v - mean);
+        variance /= flux.Length;
+        return variance <= double.Epsilon ? 0.0 : BeatComb(flux, mean, variance, periodFrames, beats);
+    }
+
+    /// <summary>Mean normalised autocorrelation at 1…<paramref name="beats"/> periods (fractional lags interpolated).</summary>
+    private static double BeatComb(ReadOnlySpan<double> d, double mean, double variance, double period, int beats)
+    {
+        var sum = 0.0;
+        for (var k = 1; k <= beats; k++)
+        {
+            var lag = k * period;
+            var l0 = (int)Math.Floor(lag);
+            var frac = lag - l0;
+            sum += Autocorrelation(d, mean, variance, l0) * (1 - frac) + Autocorrelation(d, mean, variance, l0 + 1) * frac;
+        }
+        return sum / beats;
+    }
+
+    private static double Autocorrelation(ReadOnlySpan<double> d, double mean, double variance, int lag)
+    {
+        var acc = 0.0;
+        for (var n = lag; n < d.Length; n++)
+            acc += (d[n] - mean) * (d[n - lag] - mean);
+        return acc / ((d.Length - lag) * variance);
     }
 
     /// <summary>

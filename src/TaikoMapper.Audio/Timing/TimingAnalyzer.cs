@@ -39,7 +39,7 @@ public sealed class TimingAnalyzer(
     private const double BpmTolerance = 6.0; // the windows confirming a tempo change must agree within this
 
     private const double Smoothing = 0.25; // EMA factor for the tracked phase
-    private const double KickPreference = 1.3; // the off-beat phase must carry this much more kick to win (tuned on 500 osu! sets)
+    private const double MergeFraction = 0.95; // see MergeExplainedRegions
 
     /// <summary>Tier 1: one tempo throughout — detect the offset and re-anchor it on drift.</summary>
     public IReadOnlyList<TimingSegment> Analyze(OnsetEnvelope odf, double bpm, int beatsPerMeasure = 4)
@@ -152,9 +152,9 @@ public sealed class TimingAnalyzer(
 
         var regionOffset = BestPhaseMs(flux, regionStart, regionEnd, periodFrames, odf);
         // Decided once per region and added to every window estimate below too, so drift tracking keeps it.
-        var kickShift = KickPhaseShiftMs(odf, regionStart, regionEnd, regionOffset, beatMs);
-        if (kickShift > 0)
-            regionOffset += regionOffset >= kickShift ? -kickShift : kickShift; // same phase, kept within the first beat
+        var halfBeatShift = BeatPhaseShiftMs(odf, regionStart, regionEnd, regionOffset, beatMs);
+        if (halfBeatShift > 0)
+            regionOffset += regionOffset >= halfBeatShift ? -halfBeatShift : halfBeatShift; // same phase, kept within the first beat
         var phase = Mod(regionOffset, beatMs);
         var regionStartMs = odf.FrameToMs(regionStart);
         var segStart = isFirst
@@ -186,7 +186,7 @@ public sealed class TimingAnalyzer(
         {
             var s0 = Math.Max(regionStart, c - windowFrames / 2);
             var s1 = Math.Min(regionEnd, c + windowFrames / 2);
-            var raw = Mod(BestPhaseMs(flux, s0, s1, periodFrames, odf) + kickShift, beatMs);
+            var raw = Mod(BestPhaseMs(flux, s0, s1, periodFrames, odf) + halfBeatShift, beatMs);
             var centerMs = odf.FrameToMs(c);
 
             unwrapped += WrapHalf(raw - previousRaw, halfBeatMs);
@@ -256,7 +256,51 @@ public sealed class TimingAnalyzer(
             region.Add(nb[i]);
         }
         regions.Add((regionStartIdx == 0 ? 0 : centers[regionStartIdx], m, Median(region)));
+        return MergeExplainedRegions(odf, regions);
+    }
+
+    /// <summary>
+    /// Windowed tempo is fooled by intros and breakdowns without a clear beat, and by passages that stress a ratio of
+    /// the tempo, so some regions it finds are the neighbouring tempo in disguise. Over a whole region the evidence is
+    /// clearer: a region whose beat lines up at its neighbour's tempo at least <see cref="MergeFraction"/> as well as
+    /// at its own (autocorrelation over 8 beats) is merged into that neighbour, best-explained first. On a 1,009-song
+    /// osu! sample this put the map's beats on our grid 75.7% of the time instead of 74.9% (maps at 90% or more:
+    /// 2,304 → 2,422 of 3,574); 0.8–1.05 all did about as well.
+    /// </summary>
+    internal static List<(int Start, int End, double Bpm)> MergeExplainedRegions(OnsetEnvelope odf, List<(int Start, int End, double Bpm)> regions)
+    {
+        while (regions.Count > 1)
+        {
+            int bestI = -1, bestJ = -1;
+            var bestRatio = MergeFraction;
+            for (var i = 0; i < regions.Count; i++)
+            {
+                var own = RegionBeatStrength(odf, regions[i], regions[i].Bpm);
+                foreach (var j in (ReadOnlySpan<int>)[i - 1, i + 1])
+                {
+                    if (j < 0 || j >= regions.Count)
+                        continue;
+                    var theirs = RegionBeatStrength(odf, regions[i], regions[j].Bpm);
+                    var ratio = own <= 0 ? double.PositiveInfinity : theirs / own;
+                    if (ratio >= bestRatio && (bestI < 0 || ratio > bestRatio))
+                        (bestI, bestJ, bestRatio) = (i, j, ratio);
+                }
+            }
+            if (bestI < 0)
+                break;
+            var (lo, hi) = (Math.Min(bestI, bestJ), Math.Max(bestI, bestJ));
+            regions[lo] = (regions[lo].Start, regions[hi].End, regions[bestJ].Bpm);
+            regions.RemoveAt(hi);
+        }
         return regions;
+    }
+
+    private static double RegionBeatStrength(OnsetEnvelope odf, (int Start, int End, double Bpm) region, double bpm)
+    {
+        const int beats = 8;
+        var start = Math.Max(0, region.Start);
+        var end = Math.Min(odf.Flux.Length, region.End);
+        return TempoEstimator.BeatStrength(odf.Flux.AsSpan(start, end - start), 60.0 * odf.FrameRate / bpm, beats);
     }
 
     /// <summary>A change is real only if it departs the old level and the next windows agree on the new level.</summary>
@@ -295,28 +339,31 @@ public sealed class TimingAnalyzer(
     }
 
     /// <summary>
-    /// The flux fold can lock onto the off-beat, half a beat away, when hi-hats or snares dominate it (about one
-    /// song in eight on an osu! corpus). The beat is where the kick lands, so this returns half a beat when the
-    /// other phase carries clearly stronger low-band attacks, else 0. Without band energies it never shifts.
+    /// The flux fold can lock onto the off-beat, half a beat away, when hi-hats dominate it. The beat is where the
+    /// drums and voice attack: this returns half a beat when the other phase carries stronger attacks from the bass to
+    /// the upper mids (bands 1–4 of 6: about 130 Hz–7.8 kHz at the timing analysis' resolution), else 0. Sub-bass
+    /// rumble and the top band (hi-hats, as often off the beat as on it) are left out: with the map's BPM given, this
+    /// picked the map's half of the beat on 512 of 530 songs, against 490 for the kick bands alone. Without band
+    /// energies it never shifts.
     /// </summary>
-    private static double KickPhaseShiftMs(OnsetEnvelope odf, int start, int end, double offsetMs, double beatMs)
+    private static double BeatPhaseShiftMs(OnsetEnvelope odf, int start, int end, double offsetMs, double beatMs)
     {
-        if (odf.BandCount == 0)
+        if (odf.BandCount < 2)
             return 0.0;
-        var here = LowBandAttacks(odf, start, end, offsetMs, beatMs);
-        var other = LowBandAttacks(odf, start, end, offsetMs + beatMs / 2.0, beatMs);
-        return other > KickPreference * here ? beatMs / 2.0 : 0.0;
+        var here = BandAttacks(odf, start, end, offsetMs, beatMs);
+        var other = BandAttacks(odf, start, end, offsetMs + beatMs / 2.0, beatMs);
+        return other > here ? beatMs / 2.0 : 0.0;
     }
 
-    /// <summary>Sums, over the beats in [<paramref name="start"/>, <paramref name="end"/>), the strongest low-band (lowest two bands) energy rise within ±2 frames.</summary>
-    private static double LowBandAttacks(OnsetEnvelope odf, int start, int end, double offsetMs, double beatMs)
+    /// <summary>Sums, over the beats in [<paramref name="start"/>, <paramref name="end"/>), the strongest rise of bands 1–4's energy within ±2 frames.</summary>
+    private static double BandAttacks(OnsetEnvelope odf, int start, int end, double offsetMs, double beatMs)
     {
         const int reach = 2;
         var beatFrames = beatMs / 1000.0 * odf.FrameRate;
         var frame = (offsetMs / 1000.0 * odf.SampleRate - odf.FrameSize / 2.0) / odf.HopSize; // inverse of FrameToMs
         frame += Math.Ceiling((start - frame) / beatFrames) * beatFrames;
         var last = Math.Min(end, odf.Count) - 1;
-        var bands = Math.Min(2, odf.BandCount);
+        var lastBand = Math.Min(4, odf.BandCount - 1);
 
         var score = 0.0;
         for (; frame < last; frame += beatFrames)
@@ -326,7 +373,7 @@ public sealed class TimingAnalyzer(
             for (var f = Math.Max(1, centre - reach); f <= Math.Min(last, centre + reach); f++)
             {
                 var rise = 0.0;
-                for (var b = 0; b < bands; b++)
+                for (var b = 1; b <= lastBand; b++)
                     rise += Math.Max(0.0, odf.BandEnergy(f, b) - odf.BandEnergy(f - 1, b));
                 best = Math.Max(best, rise);
             }

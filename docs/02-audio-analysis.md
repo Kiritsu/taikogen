@@ -14,9 +14,11 @@ WAV is read with NAudio, MP3 with NLayer, Ogg with NVorbis.
 
 One subtlety matters for timing: MP3 and Ogg encoders prepend a small amount of silent **decoder
 padding**, so a naively decoded compressed file is a few tens of milliseconds late relative to what
-osu! plays. The decoder trims a fixed delay per format (46 ms for MP3, 23 ms for Ogg, measured against
-human-timed osu! maps with `timing-eval`) so detected onsets line up with the game; WAV and synthetic
-signals are untouched.
+osu! plays. The decoder trims a fixed delay per format (measured against human-timed osu! maps with
+`timing-eval`) so detected onsets line up with the game; WAV and synthetic signals are untouched. Ogg is
+trimmed 23 ms. MP3 depends on the file: one whose first frame carries a LAME/ffmpeg encoder tag (the
+Xing/Info header) is trimmed 46 ms, one without it 22 ms — with one value for both, the untagged fifth of
+the MP3s came out 25 ms early.
 
 The result is a [`MonoAudio`](../src/TaikoMapper.Audio/Decoding/MonoAudio.cs) — samples plus a sample rate.
 
@@ -58,6 +60,12 @@ the double tempo correlate almost as well as the beat, and accepting "almost as 
 of real osu! songs. Ties go to the slower tempo, so a bare click track at 255 BPM may read as 127.5 —
 the same pulse with eighth notes.
 
+One lag can also mistake the tempo for **3⁄2 or 2⁄3** of it: a figure that puts hits a beat and a half apart
+(3+3+2 rhythms, dotted phrasing) correlates best there, and a 250 BPM song reads as 167. So the pick is
+checked against its 3⁄2, 2⁄3, 4⁄3 and 3⁄4 by the *average* correlation at one to eight beats: only the real
+beat keeps lining up bar after bar. On a 554-song sample this fixed 22 of the 26 songs read at such a ratio
+and broke 3, without moving any song to another octave.
+
 **Refining the BPM.** Autocorrelation only pins the tempo to ~1 BPM — but even half a BPM off drifts the
 grid by hundreds of milliseconds over a few minutes. So the tempo is then *refined*: the analyzer measures
 how the beat **phase** drifts across the whole song, and a linear drift is precisely a BPM error (its
@@ -80,8 +88,11 @@ of **timing segments** (each a start time + BPM, i.e. one osu! timing point) in 
 **Tier 1 — offset and drift.** The precise offset is the beat *phase* that best aligns the onset
 function to a grid at the detected tempo (a comb fold over one beat, refined to sub-frame resolution).
 The fold can lock onto the **off-beat** — half a beat away — when hi-hats or snares dominate the onset
-function, so the analyzer also compares the low-band (kick) attacks on both phases and moves to the
-off-beat one when it carries clearly more of them: the beat is where the kick lands.
+function, so the analyzer also compares the attacks on both phases in the bass-to-upper-mid bands (2–5 of
+the six; roughly 130 Hz–7.8 kHz) and moves to the other phase when it carries more of them: the beat is where
+the drums and voice hit. Sub-bass (rumble, off-beat basslines) and the top band (hi-hats, as often between
+beats as on them) are left out; the kick bands alone picked the map's half of the beat less often (490 of 530
+songs, against 512).
 Because the BPM is refined precisely (§2.3), the grid no longer slides — a constant-tempo song is **one
 segment** for its whole length. Only when the BPM is given by hand (`--bpm`, which is used exactly as given)
 does the analyzer also track the phase in sliding windows and emit a **re-anchoring segment** (same BPM,
@@ -96,6 +107,9 @@ estimate lock onto a simple *metrical ratio* of the true tempo (×½, ×4⁄3, �
 window whose tempo is close to such a ratio of the song's dominant tempo is treated as the same tempo;
 only a genuinely different value, sustained over three windows, opens a new region. A region's tempo is the
 **median** of its windows, not the mean, so a stray window that never became a change can't pull it off.
+Windows still invent regions where the beat is unclear (an ambient intro, a breakdown), so each region is then
+checked as a whole: one whose onsets line up at its neighbour's tempo at least 95% as well as at its own is
+merged into that neighbour.
 The result is conservative by design: constant-tempo songs stay one tempo.
 
 How well all this works is measured, not guessed: `timing-eval` reports the share of a map's own beats,

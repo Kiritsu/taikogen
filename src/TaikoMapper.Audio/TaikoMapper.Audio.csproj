@@ -13,4 +13,8 @@
     <PackageReference Include="NVorbis" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="TaikoMapper.Audio.Tests" />
+  </ItemGroup>
+
 </Project>

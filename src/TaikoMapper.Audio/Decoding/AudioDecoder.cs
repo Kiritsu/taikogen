@@ -25,10 +25,13 @@ public static class AudioDecoder
     // Compressed formats carry an encoder/decoder delay (leading padding) that osu!'s
     // audio engine strips but our managed decoders do not. Left in, every detected
     // onset is late versus osu!'s timeline, so generated maps play off-beat. We trim it
-    // so our timeline matches osu!. Tuned per format on human-timed osu! maps (500-set
-    // sample, median signed offset error with a 30 ms trim: .mp3 +16 ms, .ogg −7 ms);
-    // the principled fix is to read the LAME/Vorbis pre-skip header (future work).
-    private const double Mp3DelayMs = 46.0;
+    // so our timeline matches osu!. Tuned per format on human-timed osu! maps (median
+    // signed offset error, 1,000-set sample). An MP3 whose first frame carries a LAME
+    // encoder tag starts later in our decode than one without: with one trim for both,
+    // tagged files were on time (median +1 ms) and untagged ones (a fifth of the MP3s)
+    // 25 ms early, so most of those missed the map's beats by more than 20 ms.
+    private const double Mp3TaggedDelayMs = 46.0;
+    private const double Mp3UntaggedDelayMs = 22.0;
     private const double OggDelayMs = 23.0;
 
     public static MonoAudio Decode(string path, int targetSampleRate = DefaultSampleRate)
@@ -50,7 +53,12 @@ public static class AudioDecoder
         var mono = DownmixToMono(interleaved, channels);
         var resampled = Resample(mono, sampleRate, targetSampleRate);
 
-        var delayMs = ext switch { ".mp3" => Mp3DelayMs, ".ogg" => OggDelayMs, _ => 0.0 };
+        var delayMs = ext switch
+        {
+            ".mp3" => Mp3EncoderTag.IsPresent(path) ? Mp3TaggedDelayMs : Mp3UntaggedDelayMs,
+            ".ogg" => OggDelayMs,
+            _ => 0.0,
+        };
         resampled = TrimLeading(resampled, (int)Math.Round(delayMs / 1000.0 * targetSampleRate));
 
         return new MonoAudio(resampled, targetSampleRate);

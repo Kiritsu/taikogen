@@ -117,4 +117,53 @@ public class TimingAnalyzerTests
             Assert.That(segments.Select(s => Math.Round(s.Bpm, 3)).Distinct().Count(), Is.EqualTo(1), "a single tempo");
         });
     }
+
+    [Test]
+    public void The_beat_is_where_the_mids_attack_even_when_bass_and_hats_fold_stronger_on_the_off_beat()
+    {
+        // 150 BPM: a snare-like hit (bands 2–3) on each beat, an off-beat bass note (band 0) with a hi-hat (band 5)
+        // between them, and the off-beat louder in the overall flux, so the flux fold alone locks onto it.
+        const int bands = 6;
+        const int frames = 6891;
+        const int firstBeat = 20;
+        var period = PeriodFrames(150.0);
+        var flux = new double[frames];
+        var energy = new double[frames * bands];
+        for (var beat = firstBeat + 0.0; beat + period / 2 < frames; beat += period)
+        {
+            var on = (int)Math.Round(beat);
+            var off = (int)Math.Round(beat + period / 2);
+            flux[on] = 0.6;
+            energy[on * bands + 2] = energy[on * bands + 3] = 1.0;
+            flux[off] = 1.0;
+            energy[off * bands + 0] = energy[off * bands + 5] = 1.0;
+        }
+        var odf = new OnsetEnvelope(flux, SampleRate, HopSize, FrameSize, energy, bands);
+
+        var segment = new TimingAnalyzer().Analyze(odf, bpm: 150.0)[0];
+
+        var beatMs = 60_000.0 / 150.0;
+        var error = Math.IEEERemainder(segment.StartMs - odf.FrameToMs(firstBeat), beatMs);
+        Assert.That(Math.Abs(error), Is.LessThan(10.0), "the grid sits on the snare, not half a beat away");
+    }
+
+    [Test]
+    public void A_region_its_neighbours_tempo_explains_as_well_is_merged_into_it()
+    {
+        var odf = ClickTrack(frames: 6891, impulsePeriodFrames: PeriodFrames(180.0)); // 40 s, 180 BPM throughout
+
+        var regions = TimingAnalyzer.MergeExplainedRegions(odf, [(0, 2000, 137.0), (2000, 6891, 180.0)]);
+
+        Assert.That(regions, Is.EqualTo(new[] { (0, 6891, 180.0) }));
+    }
+
+    [Test]
+    public void Regions_at_different_tempos_stay_apart()
+    {
+        var odf = TwoTempoClickTrack(frames: 6891, splitFrame: 3445, bpm1: 160.0, bpm2: 200.0);
+
+        var regions = TimingAnalyzer.MergeExplainedRegions(odf, [(0, 3445, 160.0), (3445, 6891, 200.0)]);
+
+        Assert.That(regions, Has.Count.EqualTo(2));
+    }
 }

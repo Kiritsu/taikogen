@@ -6,8 +6,7 @@ namespace TaikoMapper.Ml.Model;
 /// Resolves a device spec (<c>auto</c> | <c>cpu</c> | <c>cuda</c>) to a torch <see cref="Device"/>.
 /// <c>auto</c> picks CUDA when a CUDA runtime is available, else CPU. AMD on Linux uses ROCm, which
 /// PyTorch/TorchSharp expose as the <b>CUDA</b> device type — so <c>cuda</c> covers it too (with a
-/// ROCm-built libtorch). AMD/Intel on Windows are handled outside TorchSharp via ONNX Runtime +
-/// DirectML, so DirectML is not a device here.
+/// ROCm-built libtorch), including an AMD GPU on Windows reached through WSL2 (<c>scripts/wsl-rocm</c>).
 /// </summary>
 public static class TorchDevice
 {
@@ -25,7 +24,8 @@ public static class TorchDevice
                 if (!cuda.is_available())
                     throw new InvalidOperationException(
                         "A CUDA device was requested but no CUDA/ROCm runtime is available. Build with " +
-                        "-p:TorchBackend=cuda (NVIDIA), or provide a ROCm-built libtorch on Linux/AMD.");
+                        "-p:TorchBackend=cuda (NVIDIA), or provide a ROCm-built libtorch on Linux/AMD (on Windows, through " +
+                        "WSL2: scripts/wsl-rocm/setup.sh, then source scripts/wsl-rocm/env.sh).");
                 label = DescribeCuda();
                 return CUDA;
 

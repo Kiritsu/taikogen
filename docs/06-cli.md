@@ -102,9 +102,26 @@ is a **build‑time** choice of native backend (the default build is CPU‑only)
   if needed: `-p:TorchCudaPackage=libtorch-cuda-<ver>-<os>-x64 -p:TorchCudaVersion=<ver>`.
 - **AMD on Linux (ROCm)** — build with `-p:TorchBackend=none` and provide a ROCm‑built libtorch on the
   native library path. ROCm presents as the CUDA device type, so use `--device cuda`.
-- **AMD/Intel on Windows** — no GPU path: TorchSharp ships no ROCm/DirectML backend, and the only
-  Windows option (DirectML via ONNX Runtime) would need the model exported to ONNX — which neither
-  TorchSharp (no exporter) nor ONNX Runtime's .NET API (runtime‑only, no graph builder) can produce.
+- **AMD on Windows — through WSL2.** Windows itself has no path (TorchSharp ships no ROCm or DirectML
+  backend), but WSL2 reaches the GPU, so the Linux route above works there:
+  1. `wsl --install -d Ubuntu-24.04`, then, from the repository,
+     `wsl -d Ubuntu-24.04 -u root -- bash scripts/wsl-rocm/setup.sh`. It installs AMD's ROCm build of the
+     libtorch TorchSharp uses, the WSL bridge, and the .NET 10 SDK, and checks the GPU (see the script for the
+     versions, and `GFX=` for a GPU other than an RX 7900).
+  2. Inside WSL, clone the repository onto the Linux disk (`git clone /mnt/d/…/taikogen ~/taikogen`), and keep the
+     dataset there too: training reads windows at random, which is slow through `/mnt`.
+  3. Build and train:
+     ```bash
+     source scripts/wsl-rocm/env.sh
+     dotnet run --project src/TaikoMapper.Cli -c Release -p:TorchBackend=none -- dataset build /mnt/d/taiko-eval --out ~/dataset
+     dotnet run --project src/TaikoMapper.Cli -c Release -p:TorchBackend=none -- train ~/dataset --device cuda --batch 64 --out ~/model.dat
+     ```
+     then copy `model.dat` + `model.dat.json` back to Windows. The model file is the same as one trained on the CPU.
+
+  On an RX 7900 XTX, a warm epoch runs at 1.4 ms per window at batch 32 and 0.45 ms at batch 128, against 7.7 ms
+  on a Ryzen 9 3950X: an epoch of the full corpus (~870k windows) takes ~20 or ~7 minutes instead of ~1.9 hours.
+  A bigger batch takes fewer optimizer steps per epoch, so it may need more epochs. Train on the CPU from Windows,
+  not in WSL: this ROCm libtorch is far slower on the CPU.
 
 `generate` needs no device: it runs the model in plain C# on the CPU
 ([`TaikoMapper.Ml.Runtime`](../src/TaikoMapper.Ml.Runtime)), about 17× faster than TorchSharp did for this

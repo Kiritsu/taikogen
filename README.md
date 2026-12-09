@@ -86,6 +86,7 @@ src/
   TaikoMapper.Agent/     # the helper on a person's PC: takes jobs from the site, generates, sends the .osz back
 tests/                   # one test project per src project (Ml.Runtime in Ml.Tests; Web.Tests for the site)
 bench/                   # timing spikes, outside the solution (e.g. the model in WebAssembly)
+scripts/wsl-rocm/        # training on an AMD Radeon from Windows, through WSL2
 ```
 
 `Domain`, `Ml.Runtime` and `Remote` depend on nothing; `Audio` and `Beatmap` depend on `Domain`; `Ml` depends on
@@ -97,5 +98,5 @@ bench/                   # timing spikes, outside the solution (e.g. the model i
 - **osu!** — `ppy.osu.Game` + `ppy.osu.Game.Rulesets.Taiko` for `.osu` IO and the official difficulty
   calculator (one pinned version is the ground truth for star ratings).
 - **Audio** — `FftFlat` (FFT), `NAudio.Core` (WAV + resampling), `NLayer` (MP3), `NVorbis` (Ogg).
-- **ML** — `TorchSharp` with the `libtorch-cpu` backend for training (CUDA optional, see
-  [docs/06 → Devices](docs/06-cli.md#devices)); generation runs the model in plain C# with no ML library.
+- **ML** — `TorchSharp` with the `libtorch-cpu` backend for training (CUDA, or ROCm on Linux and
+  through WSL2 on Windows, optional: see [docs/06 → Devices](docs/06-cli.md#devices)); generation runs the model in plain C# with no ML library.

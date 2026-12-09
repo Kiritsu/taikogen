@@ -108,8 +108,9 @@ is a **build‑time** choice of native backend (the default build is CPU‑only)
      `wsl -d Ubuntu-24.04 -u root -- bash scripts/wsl-rocm/setup.sh`. It installs AMD's ROCm build of the
      libtorch TorchSharp uses, the WSL bridge, and the .NET 10 SDK, and checks the GPU (see the script for the
      versions, and `GFX=` for a GPU other than an RX 7900).
-  2. Inside WSL, clone the repository onto the Linux disk (`git clone /mnt/d/…/taikogen ~/taikogen`), and keep the
-     dataset there too: training reads windows at random, which is slow through `/mnt`.
+  2. Inside WSL, clone the repository onto the Linux disk, and keep the dataset there too: training reads windows at
+     random, which is slow through `/mnt`. Git refuses a repository owned by the Windows user until it is trusted:
+     `git config --global --add safe.directory /mnt/d/…/taikogen/.git`, then `git clone /mnt/d/…/taikogen ~/taikogen`.
   3. Build and train:
      ```bash
      source scripts/wsl-rocm/env.sh

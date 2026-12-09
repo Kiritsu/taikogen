@@ -71,6 +71,23 @@ Every difficulty's search starts at the same conditioning values (0.5, 0.25, …
 a conditioning value always decodes to the same chart — so the attempts are **cached per mapset**: each
 value is decoded and rated once, however many difficulties try it.
 
+**Following the song's sections.** Trained with one target per map, the model spreads its notes too evenly:
+its only sense of a section is `local_density`, an onset count, and the note density of human maps doesn't
+follow onset counts (correlation −0.20 over 4-bar windows of 79 songs) — it follows **loudness** (0.71). So
+the conditioning isn't one value for the whole song: each tick gets c × e^(k·z), where z is how loud the
+song is within ±4 s of it, as a z-score over the song clipped to ±2, and k is `--dynamics` (0.35 by
+default). The search above still moves c, so the star rating lands where it did. Measured against the
+human map at the same rating on those 79 songs:
+
+| `--dynamics` | variation of 4-bar density (human: 0.318) | follows the human's sections (correlation) |
+|---|---|---|
+| 0 | 0.195 | 0.30 |
+| 0.15 | 0.232 | 0.47 |
+| 0.35 | 0.307 | 0.56 |
+| 0.5 | 0.357 | 0.58 |
+
+(Variation is the coefficient of variation; both columns are medians over the songs.)
+
 **Easy targets on fast songs: thinning.** Even at its lowest conditioning the model still places a note
 on most strong onsets, so on a very fast song (≈280 BPM) its easiest output can be ~3.5★ — too hard for a
 Kantan or Futsuu. When the conditioning search can't get low enough, the generator removes notes from

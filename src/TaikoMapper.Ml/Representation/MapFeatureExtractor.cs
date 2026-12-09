@@ -66,15 +66,17 @@ public sealed class MapFeatureExtractor
     public static void SetDifficulty(float[][] rows, double difficulty)
     {
         ArgumentNullException.ThrowIfNull(rows);
-        var value = (float)Math.Clamp(difficulty, 0.0, 1.0);
         foreach (var row in rows)
-            SetDifficulty(row, value);
+            SetDifficulty(row, difficulty);
     }
 
-    private static void SetDifficulty(float[] row, float difficulty)
+    /// <summary>Sets one row's difficulty conditioning (0–1); see the overload for every row.</summary>
+    public static void SetDifficulty(float[] row, double difficulty)
     {
-        row[7] = difficulty;              // target_difficulty
-        row[8] = difficulty * row[1];     // local_intensity = difficulty × local_density
+        ArgumentNullException.ThrowIfNull(row);
+        var value = (float)Math.Clamp(difficulty, 0.0, 1.0);
+        row[7] = value;              // target_difficulty
+        row[8] = value * row[1];     // local_intensity = difficulty × local_density
     }
 
     internal float[][] Extract(TokenGrid grid, IReadOnlyList<QuantizedOnset> onsets, OnsetEnvelope envelope, double targetStars)
@@ -126,7 +128,7 @@ public sealed class MapFeatureExtractor
             row[4] = (float)Math.Cos(2 * Math.PI * tickInBeat);
             row[5] = (float)Math.Sin(2 * Math.PI * beatInBar);
             row[6] = (float)Math.Cos(2 * Math.PI * beatInBar);
-            SetDifficulty(row, (float)difficulty); // target_difficulty + local_intensity (ease off where the song is calm)
+            SetDifficulty(row, difficulty); // target_difficulty + local_intensity (ease off where the song is calm)
 
             var frame = (timeMs / 1000.0 * envelope.SampleRate - envelope.FrameSize / 2.0) / envelope.HopSize;
             for (var b = 0; b < SpectralBands; b++)

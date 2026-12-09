@@ -1,5 +1,6 @@
 using TaikoMapper.Audio.Decoding;
 using TaikoMapper.Audio.Grid;
+using TaikoMapper.Audio.Onsets;
 using TaikoMapper.Beatmap.Conversion;
 using TaikoMapper.Beatmap.Difficulty;
 using TaikoMapper.Domain.Chart;
@@ -26,6 +27,8 @@ namespace TaikoMapper.Ml.Inference;
 /// </remarks>
 public sealed class StyleGenerator
 {
+    private const double SectionWindowMs = 4000.0; // ±, so a section is about four bars
+
     private static readonly int OnsetStrengthIndex = Array.IndexOf(MapFeatureExtractor.FeatureNames, "onset_strength");
 
     private readonly Func<TaikoChart, double> _rate;
@@ -237,13 +240,58 @@ public sealed class StyleGenerator
             onsetStrength[t] = features[t][OnsetStrengthIndex];
         }
 
-        return new SongAnalysis(segments, ticksPerBeat, tokenGrid, features, tickTimes, metricLevels, onsetStrength);
+        return new SongAnalysis(segments, ticksPerBeat, tokenGrid, features, tickTimes, metricLevels, onsetStrength,
+            SectionLoudness(analysis.Onsets, tickTimes));
+    }
+
+    /// <summary>
+    /// Per tick, how loud the song is around it — the mean spectral energy within ±<see cref="SectionWindowMs"/> —
+    /// as a z-score over the song, clipped to ±2. Human maps follow it: across 79 songs, the note density of a
+    /// human map's 4-bar windows correlated 0.71 with their loudness, and −0.20 with their onset count (what the
+    /// model's own section feature, <c>local_density</c>, counts).
+    /// </summary>
+    internal static float[] SectionLoudness(OnsetEnvelope envelope, double[] tickTimesMs)
+    {
+        var frames = envelope.Count;
+        var bands = envelope.BandCount;
+        var loudness = new float[tickTimesMs.Length];
+        if (frames == 0 || bands == 0 || loudness.Length == 0)
+            return loudness;
+
+        var prefix = new double[frames + 1];
+        for (var f = 0; f < frames; f++)
+        {
+            var energy = 0.0;
+            for (var b = 0; b < bands; b++)
+                energy += envelope.Bands[f * bands + b];
+            prefix[f + 1] = prefix[f] + energy;
+        }
+
+        int FrameOf(double ms) => Math.Clamp((int)Math.Round((ms / 1000.0 * envelope.SampleRate - envelope.FrameSize / 2.0) / envelope.HopSize), 0, frames);
+        var raw = new double[loudness.Length];
+        for (var t = 0; t < raw.Length; t++)
+        {
+            int f0 = FrameOf(tickTimesMs[t] - SectionWindowMs), f1 = FrameOf(tickTimesMs[t] + SectionWindowMs);
+            raw[t] = f1 > f0 ? (prefix[f1] - prefix[f0]) / (f1 - f0) : 0.0;
+        }
+
+        var mean = raw.Average();
+        var std = Math.Sqrt(raw.Average(v => (v - mean) * (v - mean)));
+        if (std <= 0)
+            return loudness;
+        for (var t = 0; t < raw.Length; t++)
+            loudness[t] = (float)Math.Clamp((raw[t] - mean) / std, -2.0, 2.0);
+        return loudness;
     }
 
     /// <summary>Decodes the song at one conditioning value and applies the playability guards.</summary>
     private TaikoToken[] DecodeTokens(SongAnalysis song, StyleDecoder decoder, double conditioning, GenerationOptions options)
     {
-        MapFeatureExtractor.SetDifficulty(song.Features, conditioning);
+        if (options.Dynamics == 0.0)
+            MapFeatureExtractor.SetDifficulty(song.Features, conditioning);
+        else
+            for (var t = 0; t < song.Features.Length; t++)
+                MapFeatureExtractor.SetDifficulty(song.Features[t], conditioning * Math.Exp(options.Dynamics * song.SectionLoudness[t]));
 
         var ids = decoder.Decode(song.Features, options.Temperature, options.Seed);
         var tokens = new TaikoToken[ids.Length];
@@ -266,7 +314,8 @@ public sealed class StyleGenerator
         float[][] features,
         double[] tickTimesMs,
         int[] metricLevels,
-        float[] onsetStrength)
+        float[] onsetStrength,
+        float[] sectionLoudness)
     {
         public IReadOnlyList<TimingSegment> Segments { get; } = segments;
         public int TicksPerBeat { get; } = ticksPerBeat;
@@ -275,10 +324,12 @@ public sealed class StyleGenerator
         public double[] TickTimesMs { get; } = tickTimesMs;
         public int[] MetricLevels { get; } = metricLevels;
         public float[] OnsetStrength { get; } = onsetStrength;
+        /// <summary>Per tick, the section's loudness as a clipped z-score (see <see cref="StyleGenerator.SectionLoudness"/>).</summary>
+        public float[] SectionLoudness { get; } = sectionLoudness;
         public bool IsEmpty { get; private init; }
         public TaikoChart EmptyChart { get; private init; } = null!;
 
         public static SongAnalysis Empty(TaikoChart chart) =>
-            new([], 0, null!, [], [], [], []) { IsEmpty = true, EmptyChart = chart };
+            new([], 0, null!, [], [], [], [], []) { IsEmpty = true, EmptyChart = chart };
     }
 }

@@ -42,4 +42,8 @@
   </ItemGroup>
   <!-- '$(TorchBackend)' == 'none': intentionally references no libtorch package. -->
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="TaikoMapper.Ml.Tests" />
+  </ItemGroup>
+
 </Project>

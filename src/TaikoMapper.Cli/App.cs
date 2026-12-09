@@ -104,7 +104,7 @@ internal static class App
     private static int RunGenerate(string[] args)
     {
         var parsed = new ArgParser(args, ValueOptions(
-            "--difficulty", "--seed", "--out", "--bpm", "--offset", "--model", "--author", "--temp",
+            "--difficulty", "--seed", "--out", "--bpm", "--offset", "--model", "--author", "--temp", "--dynamics",
             "--title", "--artist", "--creator", "--source", "--tags"));
         var path = parsed.FirstPositional();
         if (path is null)
@@ -126,11 +126,15 @@ internal static class App
             parsed.GetString("--creator") ?? "TaikoMapper",
             parsed.GetString("--source") ?? string.Empty,
             parsed.GetString("--tags") ?? string.Empty);
+        var dynamics = parsed.GetDouble("--dynamics") ?? new GenerationOptions().Dynamics;
+        if (!double.IsFinite(dynamics) || dynamics is < 0 or > 2)
+            return Error("--dynamics must be between 0 (off) and 2.");
         var options = new GenerationOptions(
             parsed.GetDouble("--bpm"),
             parsed.GetDouble("--offset"),
             parsed.GetDouble("--temp") ?? 0.8,
-            parsed.GetInt("--seed") ?? 0);
+            parsed.GetInt("--seed") ?? 0,
+            Dynamics: dynamics);
 
         var outPath = parsed.GetString("--out") ?? MapsetPackager.Sanitize(
             title is null ? Path.GetFileNameWithoutExtension(path) + ".osz" : $"{metadata.Artist} - {metadata.Title}.osz");
@@ -330,7 +334,7 @@ internal static class App
             BeatmapIo.Save(TaikoBeatmapBuilder.Build(results[0].Chart, metadata, Path.GetFileName(audioPath), results[0].Name), outPath);
 
         Console.WriteLine($"Generated: {outPath}  ({results.Count} difficult{(results.Count == 1 ? "y" : "ies")}, {clock.Elapsed.TotalSeconds:F1} s)");
-        Console.WriteLine($"  {metadata.Artist} - {metadata.Title} (by {metadata.Creator}) · style {authorName ?? "generic (all authors averaged)"} · temp {options.Temperature:F2} · seed {options.Seed}");
+        Console.WriteLine($"  {metadata.Artist} - {metadata.Title} (by {metadata.Creator}) · style {authorName ?? "generic (all authors averaged)"} · temp {options.Temperature:F2} · dynamics {options.Dynamics:F2} · seed {options.Seed}");
         foreach (var r in results)
         {
             var thinned = !r.IsThinned
@@ -505,7 +509,7 @@ internal static class App
                   CUDA build (-p:TorchBackend=cuda).
 
               generate <audio> --model <model.dat> --difficulty <list> [--author <name>] [--temp <t>]
-                       [--seed N] [--out set.osz] [--bpm <v>] [--offset <ms>]
+                       [--dynamics <k>] [--seed N] [--out set.osz] [--bpm <v>] [--offset <ms>]
                        [--title <t>] [--artist <a>] [--creator <c>] [--source <s>] [--tags <t>]
                   Generate a mapset from audio with a trained model: one difficulty per entry of
                   --difficulty — a star rating ("5.2") or a list ("Futsuu=2.5,Oni=4.8,6");
@@ -514,7 +518,8 @@ internal static class App
                   official star rating matches, and playability guards apply. Omit --author for a
                   generic style (the average of all learned authors). Writes one importable .osz
                   (audio + every .osu); --out map.osu writes a bare .osu (one difficulty only).
-                  --temp is sampling temperature (0.8). Runs in plain C# on the CPU.
+                  --temp is sampling temperature (0.8); --dynamics is how much denser loud sections
+                  get than quiet ones (0.35; 0 = even). Runs in plain C# on the CPU.
             """);
     }
 }

@@ -124,6 +124,7 @@ is searched until its official star rating matches its target, and the playabili
 | `--source` / `--tags` | optional metadata |
 | `--author <name>` | generate in this mapper's style; **omit for a generic style** (the average of all authors) |
 | `--temp <t>` | sampling temperature (default 0.8) — lower is cleaner, higher is more varied |
+| `--dynamics <k>` | how much denser the loud sections get than the quiet ones (default 0.35; 0 = even, up to 2) — see [§5.4](05-generation.md#54-hitting-the-target-difficulty) |
 | `--seed <n>` | RNG seed (generation is deterministic given the seed; every difficulty uses it) |
 | `--out <path>` | output path; `.osz` (default, imports into osu!lazer) or `.osu` for a bare map (one difficulty only) |
 | `--bpm <v>` / `--offset <ms>` | override automatic timing |

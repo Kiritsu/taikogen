@@ -98,6 +98,20 @@ dotnet run --project src/TaikoMapper.Agent -c Release -- --server http://localho
 (`--model`, because a local site has no model unless you put one in its data folder's `model/`.) Afterwards the agent
 alone reconnects; `TAIKOMAPPER_AGENT_SETTINGS` points its settings file elsewhere, e.g. to run a second agent.
 
+The site's settings (`appsettings.json`, or environment variables with `__` for `:`):
+
+- `Storage__DataPath` — the data folder: `agents.json` (paired PCs, token hashes only), `keys/` (sign-in cookie keys),
+  `jobs/` (songs and `.osz` files while they last), `model/` (`model.dat` + `model.dat.json` for the agents) and
+  `downloads/` (`taikomapper-agent.exe`). Default `%LOCALAPPDATA%/TaikoMapper/web`.
+- `Storage__KeepJobsMinutes` — how long a job's files are kept (default 60).
+- `Access__PasswordHash` — the optional password's hash (above); none: the site is open.
+- `Access__ClientAddressHeader` — behind a proxy that reports each visitor's address in a request header, that header's
+  name: the sign-in and pairing throttles then count failures per visitor rather than per proxy. Set it only when
+  nothing but the proxy can reach the site, since anyone else could forge the header. None by default.
+
+Behind a reverse proxy on the same machine, the site trusts its `X-Forwarded-*` headers (from loopback only); the proxy
+should pass WebSockets through for the hubs (`/hubs/`).
+
 ## 8.5 Tests
 
 [`TaikoMapper.Web.Tests`](../tests/TaikoMapper.Web.Tests) runs the site in memory with a fake page and a fake agent

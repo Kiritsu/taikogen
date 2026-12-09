@@ -40,11 +40,13 @@ Thumbs.db
 /dataset*/
 /model*.dat
 /model*.dat.json
+model.dat
+model.dat.json
 
 # Reference maps (real .osu/.osz + audio) for calibration — copyrighted, personal/
 # offline use only; never committed. Keep the README so the folder is documented.
 /reference/*
 !/reference/README.md
-/dataset/*
-model.dat
-model.dat.json
+
+# Local, private files of this checkout; never committed.
+/internal/

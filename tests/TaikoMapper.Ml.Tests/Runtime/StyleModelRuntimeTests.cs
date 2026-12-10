@@ -101,6 +101,34 @@ public class StyleModelRuntimeTests
     }
 
     [Test]
+    public void Decoding_reports_how_likely_the_model_thought_a_rest_was_at_each_tick()
+    {
+        using var model = SavedModel();
+        var runtime = StyleModelRuntime.Load(_path);
+        var features = TorchReference.RandomFeatures(200, Features, seed: 4);
+        var decoder = runtime.CreateDecoder(runtime.StyleVector(1));
+
+        var rest = new float[features.Length];
+        var tokens = decoder.Decode(features, temperature: 0.8, seed: 6, restProbability: rest);
+
+        // Feeding the decoded tokens back gives the same distributions: P(no note) at temperature 1, before any mask.
+        var replay = runtime.CreateDecoder(runtime.StyleVector(1));
+        var logits = new float[runtime.Vocab];
+        var expected = new float[features.Length];
+        for (var t = 0; t < features.Length; t++)
+        {
+            replay.Step(features[t], t == 0 ? runtime.Bos : tokens[t - 1], logits);
+            var max = logits.Max();
+            expected[t] = MathF.Exp(logits[0] - max) / logits.Sum(l => MathF.Exp(l - max));
+        }
+        Assert.Multiple(() =>
+        {
+            Assert.That(rest, Is.EqualTo(expected).Within(1e-5f));
+            Assert.That(decoder.Decode(features, temperature: 0.8, seed: 6), Is.EqualTo(tokens), "asking for it changes nothing");
+        });
+    }
+
+    [Test]
     public void Rejects_weights_that_are_not_a_style_model()
     {
         var tensors = new Dictionary<string, WeightTensor> { ["x"] = new("x", [1], [0f]) };

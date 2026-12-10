@@ -128,8 +128,8 @@ public class MapsetGenerationTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(LongestRun(whole.Chart, 0.25), Is.GreaterThan(limits.Quarter.Longest), "precondition: the model streams");
-            Assert.That(LongestRun(broken.Chart, 0.25), Is.LessThanOrEqualTo(limits.Quarter.Longest));
+            Assert.That(LongestRun(whole.Chart, 0.25), Is.GreaterThan(limits.Quarter), "precondition: the model streams");
+            Assert.That(LongestRun(broken.Chart, 0.25), Is.LessThanOrEqualTo(limits.Quarter));
             Assert.That(LongestRun(broken.Chart, 0.5), Is.LessThanOrEqualTo(limits.Half.Longest));
             Assert.That(broken.StarRating, Is.EqualTo(4.0).Within(0.25), "the search makes up for the removed notes");
         });

@@ -160,16 +160,46 @@ at the target rating (`StreamLimits.For`):
 - a run (notes each at most 1/4 beat apart, then at most 1/2 beat apart) up to the **longest** a typical
   human map of that rating plays is left as the model wrote it — 1/4 runs: none under 2.4★, 9 notes at
   4.75★, 17 at 5.75★; 1/2 runs: 5 at 2★, 43 at 4.75★, 103 at 5.75★;
-- a longer one is cut into **bursts** of about human length (1/4: 5 notes from about 4★ to 6.5★; 1/2: 21 at
-  4.75★), with as few cuts as that allows. A cut removes just enough notes to open a rest — in a 1/4 stream,
-  one — where the song is quietest, keeping finishers, so the bursts start and end on a beat or half beat.
+- a longer one is cut. A cut removes just enough notes to open a rest — in a 1/4 stream, one — and spares
+  finishers.
+
+**Where** to cut comes from the model itself. As it decodes, the runtime reports at every tick how likely the
+model thought a rest was there (`StyleDecoder.Decode`'s `restProbability`), given the song and the notes so far.
+That knows far better than the song's onsets where a human rests: in the 1/4 streams of 120 human sets, a 1/4
+off-beat the mapper left empty had the higher probability in 72% of pairs with one they played (with the stream's
+rests filled in, as the generator sees it; 77% with the human's own notes), against 59% for the onset strength.
+
+**How long** the pieces are differs by run:
+
+- a long **1/4 run** is cut into bursts whose lengths are drawn from the human mix — in the busy stretches of
+  1,009 songs' maps, 3 notes 46%, 5 21%, 2 14%, 7 7%, 9 3%, about the same from 3★ to 8★ — and seldom the same
+  length twice in a row (half as likely), with each cut drawn toward where the model expected a rest more than
+  usual. The cuts are sampled, seeded, from those together (forward filtering, backward sampling), so the bursts
+  follow the song and vary like it does. An earlier version took the single best cut with a target burst length,
+  and turned every long stream into the same bursts over and over — 5 notes at 6★, 7 at 7.5★, 9 at 8.5★;
+- a long **1/2 run**, a whole section of a hard map, is cut into phrases of about human length (21 notes at
+  4.75★, the 90th percentile), with as few cuts as that allows, each where the model most expected a rest and so
+  the phrases start on a beat.
+
+On the uncut output of 32 songs, in the 1/4 streams the cutting acts on:
+
+| | 6★ | 7.5★ | 8.5★ | human maps |
+|---|---|---|---|---|
+| most common burst (share) | 3 notes (47%) | 3 (42%) | 3 (33%) | 3 (46%) |
+| a burst as long as the one before | 25% | 22% | 16% | 33% |
+| streams with 6+ same-length bursts in a row | 2% | 1% | 0% | — |
+| cut where the model expected a rest more than at a kept off-beat | 75% | 73% | 75% | — |
+| single best cut instead: most common burst, repeats | 5 notes (83%), 76% | 7 (64%), 56% | 9 (53%), 38% | |
+
+In the finished maps (below), the share of 6★ maps with six or more same-length bursts in a row fell from 76% to
+30% (human maps at 5–6.5★: 9–17%), and from 23% to none at 4.5★.
 
 The search makes up for the removed notes with more elsewhere. On 32 songs × 2.5 / 4.5 / 6★ (seed 1):
 
 | | longest 1/4 run per map (median, max) | share of notes in 1/4 runs of 2–5 / 6–9 / 10+ notes (5–6.5★) | mean star error |
 |---|---|---|---|
 | before | 3.5–5★: 7, 171 · 5–6.5★: 63, 185 | 26% / 8% / 34% | 0.22 |
-| after | 3.5–5★: 7, 7 · 5–6.5★: 19, 21 | 44% / 12% / 16% | 0.20 |
+| after | 3.5–5★: 7, 7 · 5–6.5★: 21, 21 | 38% / 15% / 21% | 0.19 |
 | human maps | 3.5–5★: 5, 63 · 5–6.5★: 23, 116 | 38% / 11% / 19% | — |
 
 `GenerationOptions.BreakStreams` turns it off.

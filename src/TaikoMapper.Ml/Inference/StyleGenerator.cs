@@ -23,8 +23,9 @@ namespace TaikoMapper.Ml.Inference;
 /// request. Each difficulty therefore binary-searches the conditioning value until the <b>official</b> star
 /// rating of the decoded chart hits its target. When even the model's easiest setting is too hard (easy
 /// targets on fast songs), a second search thins that easiest output (<see cref="NoteThinner"/>) instead.
-/// Every attempt has its streams cut to what a human map of the target rating plays (<see cref="StreamBreaker"/>)
-/// before it is rated, so the search makes up for the removed notes.
+/// Every attempt has its streams cut to what a human map of the target rating plays (<see cref="StreamBreaker"/>),
+/// where the model itself expected rests as it decoded, before it is rated, so the search makes up for the removed
+/// notes.
 /// A mapset's difficulties all reuse the one audio analysis, so they share the same timing.
 /// </remarks>
 public sealed class StyleGenerator
@@ -88,23 +89,25 @@ public sealed class StyleGenerator
 
         // Same conditioning + thinning + stream limits + seed ⇒ same chart. Every search starts at 0.5, 0.25…,
         // so difficulties repeat each other's attempts: decode each conditioning and rate each variant once.
-        var decoded = new Dictionary<double, TaikoToken[]>();
+        var decoded = new Dictionary<double, (TaikoToken[] Tokens, float[] RestProbability)>();
         var rated = new Dictionary<(double Conditioning, double MinGapMs, int MaxNotes, StreamLimits Limits), (TaikoChart Chart, double Stars)>();
 
         (TaikoChart Chart, double Stars) Rate(double conditioning, double minGapMs, int maxNotes, StreamLimits limits)
         {
             if (rated.TryGetValue((conditioning, minGapMs, maxNotes, limits), out var known))
                 return known;
-            if (!decoded.TryGetValue(conditioning, out var tokens))
-                decoded[conditioning] = tokens = DecodeTokens(song, decoder, transitions, unsharpened, unsharpenedWeights, conditioning, options);
+            if (!decoded.TryGetValue(conditioning, out var decode))
+                decoded[conditioning] = decode = DecodeTokens(song, decoder, transitions, unsharpened, unsharpenedWeights, conditioning, options);
+            var tokens = decode.Tokens;
 
             var final = minGapMs > 0 || maxNotes != int.MaxValue
                 ? NoteThinner.Thin(tokens, song.TickTimesMs, song.MetricLevels, song.OnsetStrength, minGapMs, maxNotes)
                 : tokens;
             if (limits != StreamLimits.None)
             {
-                // Removing a note between two mono streaks joins them: cap their length again.
-                var broken = StreamBreaker.Break(final, song.TicksPerBeat, song.MetricLevels, song.OnsetStrength, limits);
+                // Cut where the model expected a rest as it decoded. Removing a note between two mono streaks joins
+                // them: cap their length again.
+                var broken = StreamBreaker.Break(final, song.TicksPerBeat, song.MetricLevels, decode.RestProbability, limits, options.Seed);
                 final = _guard.Apply(broken, song.TickTimesMs);
             }
             var chart = ToChart(song, authorName, final);
@@ -296,8 +299,11 @@ public sealed class StyleGenerator
         return loudness;
     }
 
-    /// <summary>Decodes the song at one conditioning value and applies the playability guards.</summary>
-    private TaikoToken[] DecodeTokens(
+    /// <summary>
+    /// Decodes the song at one conditioning value and applies the playability guards. Also returns, per tick, how likely
+    /// the model thought a rest was there (<see cref="StyleDecoder.Decode"/>), which says where to cut its streams.
+    /// </summary>
+    private (TaikoToken[] Tokens, float[] RestProbability) DecodeTokens(
         SongAnalysis song, StyleDecoder decoder, bool[]? transitions, bool[]? unsharpened, float[]? unsharpenedWeights,
         double conditioning, GenerationOptions options)
     {
@@ -308,12 +314,13 @@ public sealed class StyleGenerator
                 MapFeatureExtractor.SetDifficulty(song.Features[t], conditioning * Math.Exp(options.Dynamics * song.SectionLoudness[t]));
 
         // Swells only over calm audio (SwellMask); a hits-only model has none to place.
+        var rest = new float[song.Features.Length];
         var ids = decoder.Decode(song.Features, options.Temperature, options.Seed, transitions, unsharpened, unsharpenedWeights,
-            transitions is null ? null : song.SwellMask);
+            transitions is null ? null : song.SwellMask, rest);
         var tokens = new TaikoToken[ids.Length];
         for (var t = 0; t < ids.Length; t++)
             tokens[t] = (TaikoToken)ids[t];
-        return _guard.Apply(tokens, song.TickTimesMs);
+        return (_guard.Apply(tokens, song.TickTimesMs), rest);
     }
 
     private static TaikoChart ToChart(SongAnalysis song, string authorName, TaikoToken[] tokens)

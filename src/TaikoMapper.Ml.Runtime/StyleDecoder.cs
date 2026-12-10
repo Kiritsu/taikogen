@@ -124,10 +124,15 @@ public sealed class StyleDecoder
     /// <paramref name="allowed"/>. A null row adds nothing; rows may be shared between ticks. Where a tick's row and the
     /// transition from the previous token together would leave no token, the row is ignored for that tick.
     /// </param>
+    /// <param name="restProbability">
+    /// Optional output ([features.Count]): per tick, the model's own probability of no note (token 0), before the
+    /// temperature, the masks and the weights — how much the model, given the song and the tokens so far, expected a
+    /// rest there.
+    /// </param>
     public int[] Decode(
         IReadOnlyList<float[]> features, double temperature, int seed,
         bool[]? allowed = null, bool[]? unsharpened = null, float[]? weights = null,
-        IReadOnlyList<bool[]?>? allowedAt = null)
+        IReadOnlyList<bool[]?>? allowedAt = null, float[]? restProbability = null)
     {
         ArgumentNullException.ThrowIfNull(features);
         var vocab = _runtime.Vocab;
@@ -139,6 +144,8 @@ public sealed class StyleDecoder
             throw new ArgumentException($"Expected one positive weight per token ({vocab}).", nameof(weights));
         if (allowedAt is not null && (allowedAt.Count != features.Count || allowedAt.Any(row => row is not null && row.Length != vocab)))
             throw new ArgumentException($"Expected one row per tick ({features.Count}), each null or one flag per token ({vocab}).", nameof(allowedAt));
+        if (restProbability is not null && restProbability.Length != features.Count)
+            throw new ArgumentException($"Expected room for one probability per tick ({features.Count}).", nameof(restProbability));
         Reset();
 
         Span<float> logWeights = stackalloc float[vocab];
@@ -155,6 +162,11 @@ public sealed class StyleDecoder
         for (var t = 0; t < tokens.Length; t++)
         {
             Step(features[t], previous, logits);
+            if (restProbability is not null)
+            {
+                Softmax(logits, 1f, probs);
+                restProbability[t] = probs[0];
+            }
             if (allowed is not null)
                 Mask(logits, allowed.AsSpan(previous * vocab, vocab));
             if (allowedAt?[t] is { } row && LeavesAny(logits, row))

@@ -95,6 +95,9 @@ value, never a heuristic.
 **Playability guard** — a post-decode pass that caps the note rate and breaks runaway single-color
 streaks so the map stays humanly playable.
 
+**Stream** — notes in a row each at most 1/4 beat apart. **Stream breaking** cuts runs longer than a human
+map of the target rating plays (1/4 runs, and 1/2 runs too) into shorter ones, where the song is quietest.
+
 **Thinning** — removing the model's weakest notes (by position in the bar, then loudness) to reach an
 easy target the model alone overshoots; controlled by a minimum gap between notes and a note budget.
 

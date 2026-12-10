@@ -23,6 +23,8 @@ namespace TaikoMapper.Ml.Inference;
 /// request. Each difficulty therefore binary-searches the conditioning value until the <b>official</b> star
 /// rating of the decoded chart hits its target. When even the model's easiest setting is too hard (easy
 /// targets on fast songs), a second search thins that easiest output (<see cref="NoteThinner"/>) instead.
+/// Every attempt has its streams cut to what a human map of the target rating plays (<see cref="StreamBreaker"/>)
+/// before it is rated, so the search makes up for the removed notes.
 /// A mapset's difficulties all reuse the one audio analysis, so they share the same timing.
 /// </remarks>
 public sealed class StyleGenerator
@@ -84,14 +86,14 @@ public sealed class StyleGenerator
             ? "generic"
             : config.Authors.FirstOrDefault(kv => kv.Value == authorId).Key ?? "model";
 
-        // Same conditioning + thinning + seed ⇒ same chart. Every search starts at 0.5, 0.25…, so
-        // difficulties repeat each other's attempts: decode each conditioning and rate each variant once.
+        // Same conditioning + thinning + stream limits + seed ⇒ same chart. Every search starts at 0.5, 0.25…,
+        // so difficulties repeat each other's attempts: decode each conditioning and rate each variant once.
         var decoded = new Dictionary<double, TaikoToken[]>();
-        var rated = new Dictionary<(double Conditioning, double MinGapMs, int MaxNotes), (TaikoChart Chart, double Stars)>();
+        var rated = new Dictionary<(double Conditioning, double MinGapMs, int MaxNotes, StreamLimits Limits), (TaikoChart Chart, double Stars)>();
 
-        (TaikoChart Chart, double Stars) Rate(double conditioning, double minGapMs, int maxNotes)
+        (TaikoChart Chart, double Stars) Rate(double conditioning, double minGapMs, int maxNotes, StreamLimits limits)
         {
-            if (rated.TryGetValue((conditioning, minGapMs, maxNotes), out var known))
+            if (rated.TryGetValue((conditioning, minGapMs, maxNotes, limits), out var known))
                 return known;
             if (!decoded.TryGetValue(conditioning, out var tokens))
                 decoded[conditioning] = tokens = DecodeTokens(song, decoder, transitions, unsharpened, unsharpenedWeights, conditioning, options);
@@ -99,8 +101,14 @@ public sealed class StyleGenerator
             var final = minGapMs > 0 || maxNotes != int.MaxValue
                 ? NoteThinner.Thin(tokens, song.TickTimesMs, song.MetricLevels, song.OnsetStrength, minGapMs, maxNotes)
                 : tokens;
+            if (limits != StreamLimits.None)
+            {
+                // Removing a note between two mono streaks joins them: cap their length again.
+                var broken = StreamBreaker.Break(final, song.TicksPerBeat, song.MetricLevels, song.OnsetStrength, limits);
+                final = _guard.Apply(broken, song.TickTimesMs);
+            }
             var chart = ToChart(song, authorName, final);
-            return rated[(conditioning, minGapMs, maxNotes)] = (chart, _rate(chart));
+            return rated[(conditioning, minGapMs, maxNotes, limits)] = (chart, _rate(chart));
         }
 
         var results = new GeneratedDifficulty[count];
@@ -109,6 +117,7 @@ public sealed class StyleGenerator
             var index = i;
             var target = difficulties[index].TargetStars;
             var tolerance = options.Tolerance;
+            var limits = options.BreakStreams ? StreamLimits.For(target) : StreamLimits.None;
             if (song.IsEmpty)
             {
                 results[index] = new GeneratedDifficulty(names[index], target, song.EmptyChart, 0.0, 0.0, 0);
@@ -120,7 +129,7 @@ public sealed class StyleGenerator
             double Try(double conditioning, double minGapMs, int maxNotes = int.MaxValue)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var stars = Rate(conditioning, minGapMs, maxNotes).Stars;
+                var stars = Rate(conditioning, minGapMs, maxNotes, limits).Stars;
                 progress?.Invoke(new GenerationProgress(GenerationStage.Attempt, index, count, names[index], ++attempt, stars));
                 return stars;
             }
@@ -152,7 +161,7 @@ public sealed class StyleGenerator
                     if (Math.Abs(best.Stars - target) > tolerance)
                     {
                         var gapTries = rated
-                            .Where(kv => kv.Key.Conditioning == 0.0 && kv.Key.MaxNotes == int.MaxValue)
+                            .Where(kv => kv.Key.Conditioning == 0.0 && kv.Key.MaxNotes == int.MaxValue && kv.Key.Limits == limits)
                             .Select(kv => (kv.Key.MinGapMs, kv.Value.Stars, Notes: kv.Value.Chart.NoteCount))
                             .ToList();
                         var denser = gapTries.Where(t => t.Stars > target).MinBy(t => t.Stars);
@@ -167,7 +176,7 @@ public sealed class StyleGenerator
                 }
             }
 
-            var chosen = rated[(best.Conditioning, best.MinGapMs, best.MaxNotes)].Chart;
+            var chosen = rated[(best.Conditioning, best.MinGapMs, best.MaxNotes, limits)].Chart;
             results[index] = new GeneratedDifficulty(
                 names[index], target, chosen, best.Stars, best.Conditioning, best.Iteration,
                 best.MinGapMs, best.MaxNotes == int.MaxValue ? null : best.MaxNotes);

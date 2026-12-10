@@ -117,6 +117,50 @@ public class MapsetGenerationTests
     }
 
     [Test]
+    public void Streams_are_no_longer_than_the_target_allows()
+    {
+        var (model, config) = RandomModel(seed: 8);
+        DifficultyRequest[] request = [new(4.0)];
+        var limits = StreamLimits.For(4.0);
+
+        var whole = new StyleGenerator(FakeRating).GenerateMapset(_audio, model, config, -1, request, new GenerationOptions(Seed: 1, BreakStreams: false))[0];
+        var broken = new StyleGenerator(FakeRating).GenerateMapset(_audio, model, config, -1, request, new GenerationOptions(Seed: 1))[0];
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(LongestRun(whole.Chart, 0.25), Is.GreaterThan(limits.Quarter.Longest), "precondition: the model streams");
+            Assert.That(LongestRun(broken.Chart, 0.25), Is.LessThanOrEqualTo(limits.Quarter.Longest));
+            Assert.That(LongestRun(broken.Chart, 0.5), Is.LessThanOrEqualTo(limits.Half.Longest));
+            Assert.That(broken.StarRating, Is.EqualTo(4.0).Within(0.25), "the search makes up for the removed notes");
+        });
+    }
+
+    /// <summary>The most notes in a row each at most <paramref name="beats"/> after the one before (a roll ends a run).</summary>
+    private static int LongestRun(TaikoChart chart, double beats)
+    {
+        var events = chart.Notes.Select(n => (n.TimeMs, IsNote: true))
+            .Concat(chart.Rolls.Select(r => (TimeMs: r.StartMs, IsNote: false)))
+            .OrderBy(e => e.TimeMs)
+            .ToList();
+        int longest = 0, run = 0;
+        double? last = null;
+        foreach (var (timeMs, isNote) in events)
+        {
+            if (!isNote)
+            {
+                run = 0;
+                last = null;
+                continue;
+            }
+            var beatMs = chart.Segments.Last(s => s.StartMs <= timeMs + 1e-6 || s == chart.Segments[0]).BeatLengthMs;
+            run = last is { } previous && timeMs - previous <= beats * beatMs + 1e-6 ? run + 1 : 1;
+            last = timeMs;
+            longest = Math.Max(longest, run);
+        }
+        return longest;
+    }
+
+    [Test]
     public void Generated_rolls_are_well_formed()
     {
         // A random head that likes starting rolls: whatever it samples, every roll must come out whole.

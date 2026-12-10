@@ -119,6 +119,31 @@ On a 286 BPM song this turns targets of 1.6 / 2.0 / 2.5 / 3.0★ into 1.53 / 2.2
 regular rhythms — mostly 2-beat gaps for the Kantan, 1- and 2-beat gaps for the Futsuu. The summary line
 says when a difficulty was thinned.
 
+**Streams.** On a busy song the model keeps placing notes for bars on end: 1/4 streams of up to 185 notes in
+5–6★ maps, and unbroken 1/2 rhythms of 50–80 notes even around 3★. The official rating barely counts their
+length, so the search doesn't avoid them. Human maps play bursts with rests in between: their 1/4 runs are
+mostly 3, 5 or 7 notes, start and end on a beat or half beat (96–98%), and are followed by a 1/2 rest (90%).
+So every attempt has its runs limited before it is rated
+([`StreamBreaker`](../src/TaikoMapper.Ml/Inference/StreamBreaker.cs)), by limits taken from 568 human maps
+at the target rating (`StreamLimits.For`):
+
+- a run (notes each at most 1/4 beat apart, then at most 1/2 beat apart) up to the **longest** a typical
+  human map of that rating plays is left as the model wrote it — 1/4 runs: none under 2.4★, 9 notes at
+  4.75★, 17 at 5.75★; 1/2 runs: 5 at 2★, 43 at 4.75★, 103 at 5.75★;
+- a longer one is cut into **bursts** of about human length (1/4: 5 notes from about 4★ to 6.5★; 1/2: 21 at
+  4.75★), with as few cuts as that allows. A cut removes just enough notes to open a rest — in a 1/4 stream,
+  one — where the song is quietest, keeping finishers, so the bursts start and end on a beat or half beat.
+
+The search makes up for the removed notes with more elsewhere. On 32 songs × 2.5 / 4.5 / 6★ (seed 1):
+
+| | longest 1/4 run per map (median, max) | share of notes in 1/4 runs of 2–5 / 6–9 / 10+ notes (5–6.5★) | mean star error |
+|---|---|---|---|
+| before | 3.5–5★: 7, 171 · 5–6.5★: 63, 185 | 26% / 8% / 34% | 0.22 |
+| after | 3.5–5★: 7, 7 · 5–6.5★: 19, 21 | 44% / 12% / 16% | 0.20 |
+| human maps | 3.5–5★: 5, 63 · 5–6.5★: 23, 116 | 38% / 11% / 19% | — |
+
+`GenerationOptions.BreakStreams` turns it off.
+
 ## 5.5 Writing the mapset
 
 Each difficulty's chart is handed to [`TaikoBeatmapBuilder`](../src/TaikoMapper.Beatmap/Conversion/TaikoBeatmapBuilder.cs),

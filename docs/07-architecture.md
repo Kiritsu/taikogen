@@ -68,7 +68,8 @@ to:
   difficulty calculator returns a known rating for a fixture map.
 - **Ml** is tested where it can be made deterministic without a trained model: the tokenizer round-trips
   losslessly (including across a tempo change), the difficulty search converges on synthetic
-  rating functions, the playability guards cap rate and streaks, and the model's one-tick-at-a-time
+  rating functions, the playability guards cap rate and streaks, stream breaking cuts long runs with as
+  few cuts as possible on the beat structure, and the model's one-tick-at-a-time
   stepping matches a full-sequence forward pass.
 
 ## 7.4 Performance

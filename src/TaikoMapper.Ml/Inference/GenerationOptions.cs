@@ -15,6 +15,10 @@ namespace TaikoMapper.Ml.Inference;
 /// 0.307 at 0.35, against the human's 0.318, and followed the human's sections more closely (correlation 0.30 →
 /// 0.56), with star ratings as accurate.
 /// </param>
+/// <param name="BreakStreams">
+/// Whether runs of notes longer than a human map of the target rating plays are cut into shorter ones
+/// (<see cref="StreamBreaker"/>, <see cref="StreamLimits.For"/>).
+/// </param>
 public sealed record GenerationOptions(
     double? Bpm = null,
     double? Offset = null,
@@ -22,4 +26,5 @@ public sealed record GenerationOptions(
     int Seed = 0,
     double Tolerance = 0.25,
     int MaxIterations = 6,
-    double Dynamics = 0.35);
+    double Dynamics = 0.35,
+    bool BreakStreams = true);

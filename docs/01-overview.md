@@ -39,7 +39,8 @@ in so it can learn color patterns. A learned **author embedding** conditions the
 mapper's style (or the average of all of them).
 
 **Assembly** ([docs/05](05-generation.md)). The decoded tokens are filtered through
-playability guards (no impossible note rates, no runaway one-handed streaks), and the whole decode is
+playability guards (no impossible note rates, no runaway one-handed streaks), streams are cut to the
+lengths human maps of the target rating play, and the whole decode is
 wrapped in a difficulty-targeting loop so the map's **official** star rating lands on the request.
 Finally the chart is written with osu!'s own encoder as a `.osz` (zipped audio + `.osu`) that imports
 directly into osu!lazer.

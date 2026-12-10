@@ -87,7 +87,8 @@ The page plays the song from the browser (it never downloads it back) and draws 
 
 Scrolling zooms from the whole song down to a few beats; dragging moves, clicking seeks, and the playhead follows while
 playing. **Beat clicks** (a click every beat, higher on bars) and **onset clicks** (a tick on every snapped onset, at its
-tick) play with the song through Web Audio, so a wrong tempo or offset is heard at once; **speed** plays it at ¾, ½ or ¼.
+tick) play with the song through Web Audio, so a wrong tempo or offset is heard at once; the song and each kind of click
+have their own volume (remembered by the browser), and **speed** plays it at ¾, ½ or ¼.
 Below are the detected tempo and offset, half and double the tempo to try (detection's usual mistakes), the onsets'
 count and how they snapped. Setting the BPM or offset by hand and pressing **Analyse again** shows the grid it would
 give. An older agent, without `analysis` in its `AgentInfo.Features`, is told to update.

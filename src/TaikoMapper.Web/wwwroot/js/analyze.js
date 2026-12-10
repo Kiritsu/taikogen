@@ -953,18 +953,71 @@
     // ---- playing -------------------------------------------------------------------------------------------------
 
     let audio = null; // Web Audio: the song is routed through it so the clicks share its timing
+    let buses = null; // a volume for the song, the beat clicks and the onset clicks
 
     function ensureAudio() {
         if (audio)
             return audio;
         try {
             const context = new AudioContext();
-            context.createMediaElementSource(player).connect(context.destination);
+            const bus = () => { const gain = context.createGain(); gain.connect(context.destination); return gain; };
+            buses = { song: bus(), beats: bus(), onsets: bus() };
+            context.createMediaElementSource(player).connect(buses.song);
             audio = context;
+            applyVolumes();
         } catch {
             audio = null;
+            buses = null;
         }
         return audio;
+    }
+
+    // ---- volumes -------------------------------------------------------------------------------------------------
+
+    // Sliders go 0–100; the gain follows the square, which sounds closer to even steps. The clicks' default (60) is
+    // their designed loudness, so they can go a little under 3× louder.
+    const volumes = { song: $('vol-song'), beats: $('vol-beats'), onsets: $('vol-onsets') };
+    const loudness = { song: 100, beats: 60, onsets: 60 };
+    const gainOf = (name) => (Number(volumes[name].value) / loudness[name]) ** 2;
+
+    function applyVolumes() {
+        for (const name of Object.keys(volumes))
+            volumes[name].title = `${volumes[name].value}%`;
+        if (!buses) {
+            player.volume = Math.min(1, gainOf('song')); // without Web Audio, the song's own volume
+            return;
+        }
+        player.volume = 1; // the song's bus sets it instead
+        for (const name of Object.keys(buses))
+            buses[name].gain.setTargetAtTime(gainOf(name), audio.currentTime, 0.015);
+    }
+
+    try {
+        const saved = JSON.parse(localStorage.getItem('taiko.volumes') || '{}');
+        for (const name of Object.keys(volumes))
+            if (Number.isFinite(saved[name]))
+                volumes[name].value = String(Math.max(0, Math.min(100, saved[name])));
+    } catch {
+        // a bad saved value: the defaults
+    }
+    applyVolumes();
+
+    for (const [name, slider] of Object.entries(volumes)) {
+        slider.addEventListener('input', () => {
+            // Turning a click's volume up turns its clicks on.
+            const toggle = name === 'beats' ? $('click-beats') : name === 'onsets' ? $('click-onsets') : null;
+            if (toggle && !toggle.checked && Number(slider.value) > 0) {
+                toggle.checked = true;
+                resetClicks();
+            }
+            applyVolumes();
+            try {
+                localStorage.setItem('taiko.volumes', JSON.stringify(
+                    Object.fromEntries(Object.entries(volumes).map(([n, s]) => [n, Number(s.value)]))));
+            } catch {
+                // private browsing: not remembered
+            }
+        });
     }
 
     function togglePlay() {
@@ -1028,7 +1081,7 @@
     function scheduleClicks() {
         const beats = $('click-beats').checked;
         const onsets = $('click-onsets').checked;
-        if (!report || player.paused || !audio || audio.state !== 'running' || (!beats && !onsets))
+        if (!report || player.paused || !audio || !buses || audio.state !== 'running' || (!beats && !onsets))
             return;
         const at = now();
         const rate = player.playbackRate || 1;
@@ -1051,7 +1104,7 @@
                     const t = s.start + b * s.beat;
                     if (t <= from || t > to) continue;
                     const bar = ((b % s.meter) + s.meter) % s.meter === 0;
-                    blip(when(t), bar ? 1760 : 1175, bar ? 0.32 : 0.22, 'sine', 0.035);
+                    blip(buses.beats, when(t), bar ? 1760 : 1175, bar ? 0.32 : 0.22, 'sine', 0.035);
                 }
             }
         }
@@ -1061,19 +1114,19 @@
             let hi = ticks.length;
             while (lo < hi) { const mid = (lo + hi) >> 1; if (ticks[mid].time <= scheduledTo) lo = mid + 1; else hi = mid; }
             for (let i = lo; i < ticks.length && ticks[i].time <= horizon; i++)
-                blip(when(ticks[i].time), 3200, 0.06 + 0.2 * Math.min(1, ticks[i].strength), 'triangle', 0.018);
+                blip(buses.onsets, when(ticks[i].time), 3200, 0.06 + 0.2 * Math.min(1, ticks[i].strength), 'triangle', 0.018);
         }
         scheduledTo = horizon;
     }
 
-    function blip(when, frequency, volume, type, length) {
+    function blip(bus, when, frequency, volume, type, length) {
         const oscillator = audio.createOscillator();
         const gain = audio.createGain();
         oscillator.type = type;
         oscillator.frequency.value = frequency;
         gain.gain.setValueAtTime(volume, when);
         gain.gain.exponentialRampToValueAtTime(0.0001, when + length);
-        oscillator.connect(gain).connect(audio.destination);
+        oscillator.connect(gain).connect(bus);
         oscillator.start(when);
         oscillator.stop(when + length + 0.01);
     }

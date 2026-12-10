@@ -41,8 +41,18 @@
         <span id="clock" class="clock">0:00.000</span>
         <span id="where" class="where"></span>
         <span class="spacer"></span>
-        <label class="check" title="A click on every beat, a higher one on every bar"><input type="checkbox" id="click-beats" /> Beat clicks</label>
-        <label class="check" title="A tick on every onset that snapped to the grid, at its tick"><input type="checkbox" id="click-onsets" /> Onset clicks</label>
+        <span class="mix">
+            <label class="inline" for="vol-song">Song</label>
+            <input type="range" id="vol-song" class="volume" min="0" max="100" value="100" aria-label="Song volume" />
+        </span>
+        <span class="mix">
+            <label class="check" title="A click on every beat, a higher one on every bar"><input type="checkbox" id="click-beats" /> Beat clicks</label>
+            <input type="range" id="vol-beats" class="volume" min="0" max="100" value="60" aria-label="Beat clicks volume" />
+        </span>
+        <span class="mix">
+            <label class="check" title="A tick on every onset that snapped to the grid, at its tick"><input type="checkbox" id="click-onsets" /> Onset clicks</label>
+            <input type="range" id="vol-onsets" class="volume" min="0" max="100" value="60" aria-label="Onset clicks volume" />
+        </span>
         <label class="inline">Speed
             <select id="speed">
                 <option value="1">1×</option>

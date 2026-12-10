@@ -1,0 +1,131 @@
+using TaikoMapper.Audio.Decoding;
+using TaikoMapper.Audio.Grid;
+using TaikoMapper.Audio.Onsets;
+using TaikoMapper.Domain.Rhythm;
+using TaikoMapper.Remote;
+
+namespace TaikoMapper.Agent;
+
+/// <summary>
+/// Analyses a song for the analysis page: the timing, onset detection and grid snapping generation starts from, plus a
+/// spectrogram to see them against, packed into an <see cref="AnalysisReport"/>.
+/// </summary>
+public static class SongAnalyzer
+{
+    /// <summary>The spectrogram's analysis: 46 ms windows, 100 frames a second, 16 bands (each about 0.6 octave).</summary>
+    private const int SpectrumFrameSize = 2048;
+    private const int SpectrumHopSize = 441;
+    private const int SpectrumBands = 16;
+
+    private const double LoudPercentile = 0.995;
+    private const double QuietPercentile = 0.05;
+
+    public static AnalysisReport Analyze(string audioPath, AnalysisRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return Analyze(AudioDecoder.Decode(audioPath), request);
+    }
+
+    public static AnalysisReport Analyze(MonoAudio audio, AnalysisRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(audio);
+        ArgumentNullException.ThrowIfNull(request);
+        // As generation does (StyleGenerator): the same analysers, so the page shows what the model is given.
+        var analysis = new RhythmAnalyzer().Analyze(audio, request.Bpm, request.OffsetMs);
+        var grid = new GridAnalyzer().Build(analysis);
+        var spectrum = new SpectralFluxAnalyzer(SpectrumFrameSize, SpectrumHopSize, SpectrumBands).Analyze(audio);
+        return Report(audio, analysis, grid, spectrum);
+    }
+
+    private static AnalysisReport Report(MonoAudio audio, RhythmAnalysis analysis, RhythmGrid grid, OnsetEnvelope spectrum)
+    {
+        var envelope = analysis.Onsets;
+        var loud = Math.Max(Percentile(envelope.Flux, LoudPercentile), 1e-9);
+
+        var best = analysis.Candidates.Count > 0 ? Math.Max(analysis.Candidates.Max(c => c.Strength), 1e-9) : 1.0;
+        var timing = new AnalysisTiming(
+            [.. analysis.Segments.Select(s => new AnalysisSegment(Round(s.StartMs, 2), Round(s.Bpm, 3), s.BeatsPerMeasure))],
+            Round(analysis.Confidence, 3),
+            analysis.BpmOverridden,
+            analysis.OffsetOverridden,
+            [.. analysis.Candidates.Take(8).Select(c => new AnalysisTempo(Round(c.Bpm, 2), Round(c.Strength / best, 3)))]);
+
+        var strength = new AnalysisSignal(
+            Round(envelope.FrameRate, 4),
+            Round(envelope.FrameToMs(0), 3),
+            Convert.ToBase64String(Scale(envelope.Flux, 0.0, loud)));
+
+        var onsets = grid.Onsets
+            .OrderBy(o => o.Onset.TimeMs)
+            .Select(o => new AnalysisOnset(
+                Round(o.Onset.TimeMs, 1),
+                Round(PeakNear(envelope, o.Onset.TimeMs) / loud, 3),
+                Round(o.SnappedMs, 1),
+                (int)o.Divisor,
+                Round(o.ResidualMs, 1),
+                o.OnTick))
+            .ToList();
+
+        return new AnalysisReport(Round(audio.DurationSeconds * 1000.0, 1), timing, strength, Spectrum(spectrum), onsets);
+    }
+
+    /// <summary>Each band on a log scale, from its own quiet (5th percentile) to its own loud (99.5th), one byte a value.</summary>
+    private static AnalysisSpectrum Spectrum(OnsetEnvelope spectrum)
+    {
+        var bands = spectrum.BandCount;
+        var frames = bands == 0 ? 0 : spectrum.Bands.Length / bands;
+        var values = new byte[frames * bands];
+        var column = new double[frames];
+        for (var b = 0; b < bands; b++)
+        {
+            for (var f = 0; f < frames; f++)
+                column[f] = Math.Log(1.0 + spectrum.Bands[f * bands + b]);
+            var scaled = Scale(column, Percentile(column, QuietPercentile), Percentile(column, LoudPercentile));
+            for (var f = 0; f < frames; f++)
+                values[f * bands + b] = scaled[f];
+        }
+
+        // The bands split the FFT's bins 1…N/2 on a log scale (SpectralFluxAnalyzer): from one bin's width to Nyquist.
+        var binHz = (double)spectrum.SampleRate / spectrum.FrameSize;
+        return new AnalysisSpectrum(
+            Round(spectrum.FrameRate, 4),
+            Round(spectrum.FrameToMs(0), 3),
+            bands,
+            Round(binHz, 2),
+            spectrum.SampleRate / 2.0,
+            Convert.ToBase64String(values));
+    }
+
+    /// <summary>The envelope's highest frame within one frame of <paramref name="timeMs"/>: the onset's peak.</summary>
+    private static double PeakNear(OnsetEnvelope envelope, double timeMs)
+    {
+        if (envelope.Count == 0)
+            return 0.0;
+        var frame = (int)Math.Round((timeMs / 1000.0 * envelope.SampleRate - envelope.FrameSize / 2.0) / envelope.HopSize);
+        var peak = 0.0;
+        for (var f = Math.Max(0, frame - 1); f <= Math.Min(envelope.Count - 1, frame + 1); f++)
+            peak = Math.Max(peak, envelope.Flux[f]);
+        return peak;
+    }
+
+    /// <summary>Maps <paramref name="low"/>…<paramref name="high"/> to 0…255, clipping outside it.</summary>
+    private static byte[] Scale(double[] values, double low, double high)
+    {
+        var range = Math.Max(high - low, 1e-9);
+        var bytes = new byte[values.Length];
+        for (var i = 0; i < values.Length; i++)
+            bytes[i] = (byte)Math.Round(Math.Clamp((values[i] - low) / range, 0.0, 1.0) * 255.0);
+        return bytes;
+    }
+
+    private static double Percentile(double[] values, double p)
+    {
+        if (values.Length == 0)
+            return 0.0;
+        var sorted = (double[])values.Clone();
+        Array.Sort(sorted);
+        return sorted[Math.Min(sorted.Length - 1, (int)(p * sorted.Length))];
+    }
+
+    private static double Round(double value, int digits) => Math.Round(value, digits);
+}

@@ -15,16 +15,32 @@ public sealed record JobView(
     JobResult? Result,
     string? Error);
 
-/// <summary>One mapset being made: who asked, what for, where its song and result are, and how far it got.</summary>
-public sealed class Job(string id, string workspace, JobRequest request, string folder, string audioExtension, DateTimeOffset created)
+/// <summary>An analysis as the page sees it.</summary>
+public sealed record AnalysisView(string Id, JobStage Stage, AnalysisRequest Request, string? Error);
+
+/// <summary>
+/// One mapset being made — or one song being analysed (<see cref="Analysis"/> is set, <see cref="Request"/> isn't): who
+/// asked, what for, where its song and result are, and how far it got.
+/// </summary>
+public sealed class Job(
+    string id, string workspace, JobRequest? request, AnalysisRequest? analysis, string folder, string audioExtension, DateTimeOffset created)
 {
     public string Id { get; } = id;
     public string Workspace { get; } = workspace;
-    public JobRequest Request { get; } = request;
+
+    /// <summary>The mapset asked for; null for an analysis.</summary>
+    public JobRequest? Request { get; } = request;
+
+    /// <summary>The analysis asked for; null for a mapset.</summary>
+    public AnalysisRequest? Analysis { get; } = analysis;
+
+    public bool IsAnalysis => Analysis is not null;
     public string AudioExtension { get; } = audioExtension;
     public string Folder { get; } = folder;
     public string AudioPath => Path.Combine(Folder, "audio" + AudioExtension);
-    public string ResultPath => Path.Combine(Folder, "result.osz");
+
+    /// <summary>The .osz, or for an analysis its report (JSON).</summary>
+    public string ResultPath => Path.Combine(Folder, IsAnalysis ? "analysis.json" : "result.osz");
     public DateTimeOffset Created { get; } = created;
 
     public JobStage Stage { get; internal set; } = JobStage.Queued;
@@ -43,7 +59,8 @@ public sealed class Job(string id, string workspace, JobRequest request, string 
 
 /// <summary>
 /// The jobs of every workspace, in memory, with each job's song and .osz in its own folder under the data path.
-/// Jobs are deleted <see cref="StorageOptions.KeepJobsMinutes"/> after their last activity (and on restart).
+/// Jobs are deleted <see cref="StorageOptions.KeepJobsMinutes"/> after their last activity (and on restart). A
+/// workspace runs one job at a time, mapset or analysis: its PC works through them one by one.
 /// </summary>
 public sealed class JobStore
 {
@@ -74,7 +91,14 @@ public sealed class JobStore
     /// two simultaneous starts can't both pass. Jobs that went silent are failed first and returned in
     /// <paramref name="silent"/>, for their pages to be told. The song is saved afterwards (<see cref="SaveAudioAsync"/>).
     /// </summary>
-    public Job? Reserve(string workspace, JobRequest request, string audioExtension, out IReadOnlyList<Job> silent)
+    public Job? Reserve(string workspace, JobRequest request, string audioExtension, out IReadOnlyList<Job> silent) =>
+        Reserve(workspace, request, null, audioExtension, out silent);
+
+    /// <summary><see cref="Reserve(string, JobRequest, string, out IReadOnlyList{Job})"/>, for an analysis.</summary>
+    public Job? ReserveAnalysis(string workspace, AnalysisRequest request, string audioExtension, out IReadOnlyList<Job> silent) =>
+        Reserve(workspace, null, request, audioExtension, out silent);
+
+    private Job? Reserve(string workspace, JobRequest? request, AnalysisRequest? analysis, string audioExtension, out IReadOnlyList<Job> silent)
     {
         lock (_gate)
         {
@@ -83,7 +107,7 @@ public sealed class JobStore
                 return null;
 
             var id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
-            var job = new Job(id, workspace, request, Path.Combine(_root, id), audioExtension.ToLowerInvariant(), _time.GetUtcNow());
+            var job = new Job(id, workspace, request, analysis, Path.Combine(_root, id), audioExtension.ToLowerInvariant(), _time.GetUtcNow());
             _jobs[id] = job;
             return job;
         }
@@ -133,11 +157,21 @@ public sealed class JobStore
         return silent;
     }
 
-    /// <summary>The workspace's jobs, newest first.</summary>
+    /// <summary>The workspace's mapsets, newest first.</summary>
     public IReadOnlyList<JobView> ViewsFor(string workspace)
     {
         lock (_gate)
-            return [.. _jobs.Values.Where(j => j.Workspace == workspace).OrderByDescending(j => j.Created).Select(ViewLocked)];
+            return [.. _jobs.Values.Where(j => j.Workspace == workspace && !j.IsAnalysis).OrderByDescending(j => j.Created).Select(ViewLocked)];
+    }
+
+    /// <summary>An analysis as its page sees it.</summary>
+    public AnalysisView AnalysisViewOf(Job job)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        if (job.Analysis is not { } request)
+            throw new ArgumentException("Not an analysis.", nameof(job));
+        lock (_gate)
+            return new AnalysisView(job.Id, job.Stage, request, job.Error);
     }
 
     public void Assigned(Job job, string agentId)
@@ -204,9 +238,12 @@ public sealed class JobStore
             FailLocked(job, message);
     }
 
-    /// <summary>The job of a workspace's view (for the page), or null.</summary>
+    /// <summary>A mapset as its page sees it; null for an analysis (<see cref="AnalysisViewOf"/>).</summary>
     public JobView? ViewOf(Job job)
     {
+        ArgumentNullException.ThrowIfNull(job);
+        if (job.IsAnalysis)
+            return null;
         lock (_gate)
             return ViewLocked(job);
     }
@@ -250,7 +287,7 @@ public sealed class JobStore
     }
 
     private static JobView ViewLocked(Job job) =>
-        new(job.Id, job.Stage, job.Created, job.Request, [.. job.Difficulties.Values], job.Latest, job.Result, job.Error);
+        new(job.Id, job.Stage, job.Created, job.Request!, [.. job.Difficulties.Values], job.Latest, job.Result, job.Error);
 }
 
 /// <summary>Deletes expired jobs every minute.</summary>

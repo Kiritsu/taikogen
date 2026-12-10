@@ -20,11 +20,27 @@ public sealed record JobRequest(
 /// <param name="AudioExtension">The song's extension (".mp3", ".ogg"…), so the agent can decode it.</param>
 public sealed record JobAssignment(string JobId, JobRequest Request, string AudioExtension);
 
+/// <summary>A song to analyse: timing the person set by hand, or null to detect it.</summary>
+/// <param name="Bpm">The tempo, for the whole song.</param>
+/// <param name="OffsetMs">Where the first beat is, in milliseconds from the start of the song.</param>
+public sealed record AnalysisRequest(double? Bpm = null, double? OffsetMs = null);
+
+/// <summary>
+/// A song to analyse, handed to an agent: it downloads it from <see cref="Protocol.Routes.JobAudio"/>, uploads an
+/// <see cref="AnalysisReport"/> (JSON) to <see cref="Protocol.Routes.JobUpload"/> and finishes the job.
+/// </summary>
+public sealed record AnalysisAssignment(string JobId, AnalysisRequest Request, string AudioExtension);
+
 /// <summary>What an agent tells the site about itself when it connects.</summary>
 /// <param name="Name">The PC's name, shown on the page.</param>
 /// <param name="Model">The model file it generates with.</param>
 /// <param name="Authors">The mapper styles that model learned.</param>
-public sealed record AgentInfo(int ProtocolVersion, string Name, string Version, string Model, IReadOnlyList<string> Authors);
+/// <param name="Features">What it can do besides generating (<see cref="Protocol.Features"/>); null from older agents.</param>
+public sealed record AgentInfo(
+    int ProtocolVersion, string Name, string Version, string Model, IReadOnlyList<string> Authors, IReadOnlyList<string>? Features = null)
+{
+    public bool Can(string feature) => Features?.Contains(feature) == true;
+}
 
 /// <summary>Whether a workspace's PC is connected, and what it said about itself.</summary>
 public sealed record AgentStatus(bool Online, AgentInfo? Agent, int PairedCount);
@@ -73,7 +89,7 @@ public sealed record JobProgress(
 /// <param name="Thinned">Notes were removed from the model's easiest output to reach an easy target.</param>
 public sealed record DifficultyResult(string Name, double TargetStars, double StarRating, int Notes, bool Thinned);
 
-/// <summary>A finished job: what each difficulty came out as, and how long it took on the agent.</summary>
+/// <summary>A finished job: what each difficulty came out as (none for an analysis), and how long it took on the agent.</summary>
 public sealed record JobResult(string JobId, IReadOnlyList<DifficultyResult> Difficulties, double Seconds);
 
 /// <summary>
@@ -128,6 +144,21 @@ public static class JobLimits
         }
         if (!double.IsFinite(request.Temperature) || request.Temperature is < 0.1 or > 2.0)
             return "The temperature must be between 0.1 and 2.";
+        return null;
+    }
+
+    public const double MinBpm = 20.0;
+    public const double MaxBpm = 1000.0;
+    public const double MaxOffsetMs = 60 * 60 * 1000.0;
+
+    /// <summary>What is wrong with an analysis request, or null when it is fine.</summary>
+    public static string? Problem(AnalysisRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.Bpm is { } bpm && (!double.IsFinite(bpm) || bpm < MinBpm || bpm > MaxBpm))
+            return $"The BPM must be between {MinBpm} and {MaxBpm}.";
+        if (request.OffsetMs is { } offset && (!double.IsFinite(offset) || Math.Abs(offset) > MaxOffsetMs))
+            return "The offset must be within an hour of the song's start.";
         return null;
     }
 }

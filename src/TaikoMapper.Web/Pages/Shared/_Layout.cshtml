@@ -12,8 +12,15 @@
     <header class="top">
         <a class="brand" href="/">TaikoMapper</a>
         <span class="tagline">osu!taiko mapsets from any song, made on your own PC</span>
+        @if (ViewData["Nav"] is not false)
+        {
+            <nav class="nav">
+                <a href="/" class="@(ViewData["Section"] as string == "generate" ? "current" : null)">Generate</a>
+                <a href="/analyze" class="@(ViewData["Section"] as string == "analyze" ? "current" : null)">Analyse a song</a>
+            </nav>
+        }
     </header>
-    <main>
+    <main class="@(ViewData["Wide"] is true ? "wide" : null)">
         @RenderBody()
     </main>
     @await RenderSectionAsync("Scripts", required: false)

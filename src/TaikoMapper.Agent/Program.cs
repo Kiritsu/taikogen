@@ -210,7 +210,7 @@ static async Task<int> ServeAsync(AgentSettings settings, HttpClient http, strin
     };
 
     var model = await WhileUnreachableAsync(() => LoadModelAsync(settings, http, null, stop.Token), stop.Token);
-    AgentInfo Info() => new(Protocol.Version, name, version, model.Label, [.. model.Config.Authors.Keys]);
+    AgentInfo Info() => new(Protocol.Version, name, version, model.Label, [.. model.Config.Authors.Keys], [Protocol.Features.Analysis]);
 
     var hub = new HubConnectionBuilder()
         .WithUrl(new Uri(new Uri(settings.Server!), Protocol.Routes.AgentHub), o => o.AccessTokenProvider = () => Task.FromResult(settings.Token))
@@ -218,10 +218,12 @@ static async Task<int> ServeAsync(AgentSettings settings, HttpClient http, strin
         .AddJsonProtocol(o => o.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter()))
         .Build();
 
-    var jobs = Channel.CreateUnbounded<JobAssignment>();
+    // Mapsets (JobAssignment) and analyses (AnalysisAssignment), one at a time in the order they came.
+    var jobs = Channel.CreateUnbounded<object>();
     string? running = null;
 
     hub.On<JobAssignment>(Protocol.ToAgent.Assign, assignment => jobs.Writer.TryWrite(assignment));
+    hub.On<AnalysisAssignment>(Protocol.ToAgent.Analyze, assignment => jobs.Writer.TryWrite(assignment));
     hub.Reconnecting += _ =>
     {
         Console.WriteLine("Lost the website, reconnecting…");
@@ -255,8 +257,17 @@ static async Task<int> ServeAsync(AgentSettings settings, HttpClient http, strin
     var runner = new JobRunner(http, Console.WriteLine);
     try
     {
-        await foreach (var assignment in jobs.Reader.ReadAllAsync(stop.Token))
+        await foreach (var work in jobs.Reader.ReadAllAsync(stop.Token))
         {
+            if (work is AnalysisAssignment analysis)
+            {
+                running = analysis.JobId;
+                await AnalyzeAsync(hub, runner, analysis, stop.Token);
+                running = null;
+                continue;
+            }
+
+            var assignment = (JobAssignment)work;
             running = assignment.JobId;
             var request = assignment.Request;
             Console.WriteLine();
@@ -314,6 +325,34 @@ static async Task<int> ServeAsync(AgentSettings settings, HttpClient http, strin
     await hub.DisposeAsync();
     Console.WriteLine("Stopped.");
     return forgotten ? 1 : 0;
+}
+
+// An analysis for the website's analysis page: quick, and nothing is kept on this PC.
+static async Task AnalyzeAsync(HubConnection hub, JobRunner runner, AnalysisAssignment assignment, CancellationToken stop)
+{
+    Console.WriteLine();
+    Console.WriteLine("Analysing a song for the website…");
+    try
+    {
+        var outcome = await runner.AnalyzeAsync(assignment, progress => ReportProgress(hub, progress), stop);
+        await hub.InvokeAsync(Protocol.FromAgent.Finish, outcome.Result, stop);
+        var report = outcome.Report;
+        var tempo = string.Join(", ", report.Timing.Segments.Select(s => $"{s.Bpm:0.##} BPM"));
+        Console.WriteLine($"Done in {outcome.Result.Seconds:F1} s: {tempo}, {report.Onsets.Count} onsets.");
+    }
+    // As for mapsets: only Ctrl+C stops the agent; anything else fails this analysis.
+    catch (Exception ex) when (!stop.IsCancellationRequested)
+    {
+        Console.Error.WriteLine($"The analysis failed: {ex.Message}");
+        try
+        {
+            await hub.InvokeAsync(Protocol.FromAgent.Fail, assignment.JobId, ex.Message, stop);
+        }
+        catch (Exception) when (!stop.IsCancellationRequested)
+        {
+            // The website is unreachable: it fails the job by itself once it hears nothing more.
+        }
+    }
 }
 
 // The first connection: retried until it works (the website may be restarting).

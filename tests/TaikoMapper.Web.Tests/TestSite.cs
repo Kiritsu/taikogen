@@ -22,7 +22,10 @@ internal sealed class TestSite(string? password = null, string? environment = nu
     public static readonly JobRequest Request = new(
         "Song", "Band", "Friend", "", "", [new DifficultySpec("Oni", 4.8)]);
 
-    public static readonly AgentInfo Info = new(Protocol.Version, "test pc", "0.1.0", "model.dat", ["alice", "bob"]);
+    public static readonly AgentInfo Info = new(Protocol.Version, "test pc", "0.1.0", "model.dat", ["alice", "bob"], [Protocol.Features.Analysis]);
+
+    /// <summary>An agent from before analyses: it says nothing about features.</summary>
+    public static readonly AgentInfo OldInfo = new(Protocol.Version, "old pc", "0.1.0", "model.dat", ["alice"]);
 
     public string DataPath { get; } = Path.Combine(Path.GetTempPath(), $"taiko-web-{Guid.NewGuid():N}");
 
@@ -98,6 +101,15 @@ internal sealed class TestSite(string? password = null, string? environment = nu
         using var response = await browser.PostAsync("/api/pairing", null);
         response.EnsureSuccessStatusCode();
         return (await response.Content.ReadFromJsonAsync<AgentEndpoints.PairingCode>())!.Code;
+    }
+
+    public static async Task<HttpResponseMessage> PostAnalysisAsync(HttpClient browser, byte[] song, AnalysisRequest? request, string fileName = "Band - Song.ogg")
+    {
+        using var form = new MultipartFormDataContent();
+        form.Add(new ByteArrayContent(song), "audio", fileName);
+        if (request is not null)
+            form.Add(new StringContent(JsonSerializer.Serialize(request, Json)), "request");
+        return await browser.PostAsync(Protocol.Routes.Analyses, form);
     }
 
     public static async Task<HttpResponseMessage> PostJobAsync(HttpClient browser, byte[] song, JobRequest request, string fileName = "Band - Song.mp3")

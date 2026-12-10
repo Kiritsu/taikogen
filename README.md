@@ -68,7 +68,7 @@ A from-scratch guide to the whole system lives in [`docs/`](docs/README.md):
 5. [Generation](docs/05-generation.md) — decoding, difficulty targeting, playability guards
 6. [Command line](docs/06-cli.md) — every command and flag
 7. [Architecture](docs/07-architecture.md) — projects, dependencies, design principles
-8. [The website and the agent](docs/08-website.md) — mapsets from a web page, generated on your own PC
+8. [The website and the agent](docs/08-website.md) — mapsets from a web page, generated on your own PC, and a song analysis viewer
 9. [Glossary](docs/glossary.md)
 
 ## Layout
@@ -83,7 +83,7 @@ src/
   TaikoMapper.Cli/       # console host
   TaikoMapper.Remote/    # website ↔ page ↔ agent protocol (messages, hub names)
   TaikoMapper.Web/       # the website: page + relay hub (never runs the model)
-  TaikoMapper.Agent/     # the helper on a person's PC: takes jobs from the site, generates, sends the .osz back
+  TaikoMapper.Agent/     # the helper on a person's PC: takes jobs from the site, generates (or analyses), sends the result back
 tests/                   # one test project per src project (Ml.Runtime in Ml.Tests; Web.Tests for the site)
 bench/                   # timing spikes, outside the solution (e.g. the model in WebAssembly)
 scripts/wsl-rocm/        # training on an AMD Radeon from Windows, through WSL2

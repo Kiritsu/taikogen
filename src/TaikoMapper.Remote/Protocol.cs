@@ -3,7 +3,9 @@ namespace TaikoMapper.Remote;
 /// <summary>
 /// The names the website, its page and the agent agree on. A job goes: the page uploads the song
 /// (<see cref="Routes.Jobs"/>) → the site tells the agent (<see cref="ToAgent.Assign"/>) → the agent downloads the
-/// song, generates, reports progress, uploads the .osz and says it finished → the site tells the page.
+/// song, generates, reports progress, uploads the .osz and says it finished → the site tells the page. An analysis
+/// goes the same way (<see cref="Routes.Analyses"/>, <see cref="ToAgent.Analyze"/>), with an
+/// <see cref="AnalysisReport"/> for the .osz.
 /// </summary>
 public static class Protocol
 {
@@ -15,6 +17,16 @@ public static class Protocol
     {
         /// <summary>A job to run: <see cref="JobAssignment"/>.</summary>
         public const string Assign = "Assign";
+
+        /// <summary>A song to analyse: <see cref="AnalysisAssignment"/> (only to agents that can, <see cref="Features.Analysis"/>).</summary>
+        public const string Analyze = "Analyze";
+    }
+
+    /// <summary>What an agent can do besides generating (<see cref="AgentInfo.Features"/>).</summary>
+    public static class Features
+    {
+        /// <summary>Analyses songs for the analysis page (<see cref="ToAgent.Analyze"/>).</summary>
+        public const string Analysis = "analysis";
     }
 
     /// <summary>Hub methods the agent calls on the site.</summary>
@@ -61,10 +73,19 @@ public static class Protocol
         /// <summary>POST (page): start a job; GET: the workspace's recent jobs.</summary>
         public const string Jobs = "/api/jobs";
 
+        /// <summary>POST (page): analyse a song.</summary>
+        public const string Analyses = "/api/analyses";
+
+        /// <summary>GET (page): where an analysis is (<c>JobStage</c>, error).</summary>
+        public static string Analysis(string jobId) => $"/api/analyses/{jobId}";
+
+        /// <summary>GET (page): a finished analysis's <see cref="AnalysisReport"/>.</summary>
+        public static string AnalysisResult(string jobId) => $"/api/analyses/{jobId}/result";
+
         /// <summary>GET (agent): the job's song.</summary>
         public static string JobAudio(string jobId) => $"/api/agent/jobs/{jobId}/audio";
 
-        /// <summary>PUT (agent): the job's .osz, before <see cref="FromAgent.Finish"/>.</summary>
+        /// <summary>PUT (agent): the job's .osz (an analysis: its <see cref="AnalysisReport"/>), before <see cref="FromAgent.Finish"/>.</summary>
         public static string JobUpload(string jobId) => $"/api/agent/jobs/{jobId}/result";
 
         /// <summary>GET (agent): the site's model, as <see cref="ModelInfo"/> (404 when the site has none).</summary>

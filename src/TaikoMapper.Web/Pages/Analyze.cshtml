@@ -1,0 +1,87 @@
+@page "/analyze"
+@model AnalyzeModel
+@{
+    ViewData["Title"] = "Analyse a song · TaikoMapper";
+    ViewData["Section"] = "analyze";
+    ViewData["Wide"] = true;
+}
+
+<section class="card" id="song-card">
+    <h2>Analyse a song</h2>
+    <p class="hint lead">
+        See what the mapper hears: the song's tempo and beat grid, the onsets it detects and where they snap, and its
+        spectrum, on a timeline that zooms from the whole song down to single hits. Your PC does the analysis (the same
+        one generation starts from); the song plays from this browser.
+    </p>
+    <p id="pc-status" class="status">Connecting…</p>
+
+    <label class="drop" id="drop">
+        <input type="file" id="audio" accept=".mp3,.ogg,.wav" />
+        <span id="drop-label">Drop a song here, or click to choose one (.mp3, .ogg, .wav)</span>
+    </label>
+
+    <details id="timing">
+        <summary>Set the timing by hand</summary>
+        <div class="grid">
+            <label>BPM <input type="number" id="bpm" min="20" max="1000" step="0.01" placeholder="detect" /></label>
+            <label>Offset (ms) <input type="number" id="offset" step="1" placeholder="detect" /></label>
+        </div>
+        <p class="hint">The offset is where the first beat is, in milliseconds from the start of the song. Leave both empty to detect them.</p>
+    </details>
+
+    <button type="button" id="analyse" disabled>Analyse</button>
+    <progress id="upload-progress" max="1" value="0" hidden></progress>
+    <p id="stage" class="status"></p>
+    <p id="error" class="error" role="alert"></p>
+</section>
+
+<section class="card" id="viewer" hidden>
+    <div class="toolbar">
+        <button type="button" id="play" class="icon" aria-label="Play" title="Play (Space)">▶</button>
+        <span id="clock" class="clock">0:00.000</span>
+        <span id="where" class="where"></span>
+        <span class="spacer"></span>
+        <label class="check" title="A click on every beat, a higher one on every bar"><input type="checkbox" id="click-beats" /> Beat clicks</label>
+        <label class="check" title="A tick on every onset that snapped to the grid, at its tick"><input type="checkbox" id="click-onsets" /> Onset clicks</label>
+        <label class="inline">Speed
+            <select id="speed">
+                <option value="1">1×</option>
+                <option value="0.75">0.75×</option>
+                <option value="0.5">0.5×</option>
+                <option value="0.25">0.25×</option>
+            </select>
+        </label>
+        <label class="check" title="Keep the playhead in view (F)"><input type="checkbox" id="follow" checked /> Follow</label>
+        <button type="button" id="zoom-out" class="icon secondary" aria-label="Zoom out" title="Zoom out (−)">−</button>
+        <button type="button" id="zoom-in" class="icon secondary" aria-label="Zoom in" title="Zoom in (+)">+</button>
+    </div>
+
+    <canvas id="overview" class="overview" aria-label="The whole song: where it's busy, and the part shown below"></canvas>
+    <canvas id="timeline" class="timeline" tabindex="0" aria-label="Timeline: spectrum, onset strength and onsets on the beat grid"></canvas>
+    <p id="readout" class="readout"></p>
+
+    <div class="legend" id="legend">
+        <span><i class="swatch" style="background: var(--snap-1)"></i>1/1</span>
+        <span><i class="swatch" style="background: var(--snap-2)"></i>1/2</span>
+        <span><i class="swatch" style="background: var(--snap-4)"></i>1/4</span>
+        <span><i class="swatch" style="background: var(--snap-8)"></i>1/8</span>
+        <span><i class="swatch" style="background: var(--snap-16)"></i>1/16</span>
+        <span><i class="swatch" style="background: var(--snap-3)"></i>1/3</span>
+        <span><i class="swatch" style="background: var(--snap-6)"></i>1/6</span>
+        <span><i class="swatch" style="background: var(--snap-12)"></i>1/12</span>
+        <span><i class="swatch hollow"></i>off the grid</span>
+    </div>
+    <p class="hint">
+        Scroll to zoom, drag or swipe sideways to move, click to jump there. Space plays and pauses, ← → move by a beat
+        (with Shift: a bar), + and − zoom, F follows the playhead. Onsets show where they snapped; a line goes back to
+        where they were heard when that's off their tick.
+    </p>
+
+    <div class="facts" id="facts"></div>
+    <audio id="player" preload="auto"></audio>
+</section>
+
+@section Scripts {
+    <script src="https://cdn.jsdelivr.net/npm/@@microsoft/signalr@10.0.11/dist/browser/signalr.min.js" crossorigin="anonymous"></script>
+    <script src="~/js/analyze.js" asp-append-version="true"></script>
+}

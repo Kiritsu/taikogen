@@ -10,7 +10,10 @@ using TaikoMapper.Web.Browser;
 
 namespace TaikoMapper.Web.Jobs;
 
-/// <summary>Starting a job (page), fetching its song and uploading its .osz (agent), downloading the .osz (page).</summary>
+/// <summary>
+/// Starting a job or an analysis (page), fetching its song and uploading its .osz or report (agent), downloading the
+/// .osz or report (page).
+/// </summary>
 public static class JobEndpoints
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } };
@@ -30,8 +33,26 @@ public static class JobEndpoints
             .WithMetadata(new RequestSizeLimitAttribute(JobLimits.MaxAudioBytes + 1_000_000));
 
         app.MapGet("/api/jobs/{id}/result", (string id, HttpContext http, JobStore jobs) =>
-                jobs.Get(id) is { Stage: JobStage.Done } job && job.Workspace == Workspace.Of(http)
-                    ? Results.File(job.ResultPath, "application/x-osu-beatmap-archive", FileNameOf(job.Request))
+                jobs.Get(id) is { Stage: JobStage.Done, Request: { } request } job && job.Workspace == Workspace.Of(http)
+                    ? Results.File(job.ResultPath, "application/x-osu-beatmap-archive", FileNameOf(request))
+                    : Results.NotFound())
+            .RequireAuthorization(BrowserAccess.Policy);
+
+        app.MapPost(Protocol.Routes.Analyses, StartAnalysisAsync)
+            .RequireAuthorization(BrowserAccess.Policy)
+            .RequireSameOrigin()
+            .DisableAntiforgery()
+            .WithMetadata(new RequestSizeLimitAttribute(JobLimits.MaxAudioBytes + 1_000_000));
+
+        app.MapGet("/api/analyses/{id}", (string id, HttpContext http, JobStore jobs) =>
+                jobs.Get(id) is { IsAnalysis: true } job && job.Workspace == Workspace.Of(http)
+                    ? Results.Ok(jobs.AnalysisViewOf(job))
+                    : Results.NotFound())
+            .RequireAuthorization(BrowserAccess.Policy);
+
+        app.MapGet("/api/analyses/{id}/result", (string id, HttpContext http, JobStore jobs) =>
+                jobs.Get(id) is { Stage: JobStage.Done, IsAnalysis: true } job && job.Workspace == Workspace.Of(http)
+                    ? Results.File(job.ResultPath, "application/json")
                     : Results.NotFound())
             .RequireAuthorization(BrowserAccess.Policy);
 
@@ -76,28 +97,10 @@ public static class JobEndpoints
         HttpContext http, JobStore jobs, AgentRegistry agents, IHubContext<AgentHub> agentHub, IHubContext<BrowserHub> browsers, CancellationToken cancellationToken)
     {
         var workspace = Workspace.Of(http);
-        if (!http.Request.HasFormContentType)
-            return BadRequest("Send the song and the request as a form.");
-
-        var form = await http.Request.ReadFormAsync(cancellationToken);
-        if (form.Files.GetFile("audio") is not { Length: > 0 } audio)
-            return BadRequest("Choose a song.");
-        var extension = Path.GetExtension(audio.FileName).ToLowerInvariant();
-        if (!JobLimits.AudioExtensions.Contains(extension))
-            return BadRequest("The song must be an .mp3, .ogg or .wav file.");
-        if (audio.Length > JobLimits.MaxAudioBytes)
-            return Results.Problem($"The song is larger than {JobLimits.MaxAudioBytes / 1024 / 1024} MB.", statusCode: StatusCodes.Status413PayloadTooLarge);
-
-        JobRequest? request;
-        try
-        {
-            request = JsonSerializer.Deserialize<JobRequest>(form["request"].ToString(), Json);
-        }
-        catch (JsonException)
-        {
-            request = null;
-        }
-        if (request is null)
+        var (form, audio, extension, invalid) = await ReadSongAsync(http, cancellationToken);
+        if (invalid is not null)
+            return invalid;
+        if (Deserialize<JobRequest>(form!) is not { } request)
             return BadRequest("The request is malformed.");
         if (JobLimits.Problem(request) is { } problem)
             return BadRequest(problem);
@@ -107,12 +110,82 @@ public static class JobEndpoints
         if (request.Author is { } author && !info.Authors.Contains(author))
             return BadRequest($"The model on your PC has no mapper named '{author}'.");
         // Reserved atomically (two tabs can't both start one); jobs that went silent are failed, and their pages told.
-        var job = jobs.Reserve(workspace, request, extension, out var silent);
-        foreach (var stale in silent)
-            await browsers.Clients.Group(workspace).SendAsync(Protocol.ToBrowser.Failed, stale.Id, stale.Error, CancellationToken.None);
+        var job = jobs.Reserve(workspace, request, extension!, out var silent);
+        await TellSilentAsync(browsers, workspace, silent);
         if (job is null)
-            return Conflict("A mapset is already being generated: wait for it to finish.");
+            return Conflict("Your PC is busy with another song: wait for it to finish.");
 
+        await SaveSongAsync(jobs, job, audio!, cancellationToken);
+        jobs.Assigned(job, agent.AgentId);
+
+        // Not the request's token: once the song is saved, the job must reach the PC even if the page went away.
+        await agentHub.Clients.Client(agent.ConnectionId)
+            .SendAsync(Protocol.ToAgent.Assign, new JobAssignment(job.Id, request, job.AudioExtension), CancellationToken.None);
+        return Results.Ok(new Started(job.Id));
+    }
+
+    private static async Task<IResult> StartAnalysisAsync(
+        HttpContext http, JobStore jobs, AgentRegistry agents, IHubContext<AgentHub> agentHub, IHubContext<BrowserHub> browsers, CancellationToken cancellationToken)
+    {
+        var workspace = Workspace.Of(http);
+        var (form, audio, extension, invalid) = await ReadSongAsync(http, cancellationToken);
+        if (invalid is not null)
+            return invalid;
+        var request = form!.ContainsKey("request") ? Deserialize<AnalysisRequest>(form) : new AnalysisRequest();
+        if (request is null)
+            return BadRequest("The request is malformed.");
+        if (JobLimits.Problem(request) is { } problem)
+            return BadRequest(problem);
+
+        if (agents.OnlineFor(workspace) is not { Info: { } info } agent)
+            return Conflict("Your PC isn't connected: start the agent on it first.");
+        if (!info.Can(Protocol.Features.Analysis))
+            return Conflict("The agent on your PC is too old to analyse songs: download it again from the main page and restart it.");
+        var job = jobs.ReserveAnalysis(workspace, request, extension!, out var silent);
+        await TellSilentAsync(browsers, workspace, silent);
+        if (job is null)
+            return Conflict("Your PC is busy with another song: wait for it to finish.");
+
+        await SaveSongAsync(jobs, job, audio!, cancellationToken);
+        jobs.Assigned(job, agent.AgentId);
+        await agentHub.Clients.Client(agent.ConnectionId)
+            .SendAsync(Protocol.ToAgent.Analyze, new AnalysisAssignment(job.Id, request, job.AudioExtension), CancellationToken.None);
+        return Results.Ok(new Started(job.Id));
+    }
+
+    /// <summary>The form's song ("audio"), checked: an .mp3, .ogg or .wav within the size limit. Else the problem.</summary>
+    private static async Task<(IFormCollection? Form, IFormFile? Audio, string? Extension, IResult? Problem)> ReadSongAsync(
+        HttpContext http, CancellationToken cancellationToken)
+    {
+        if (!http.Request.HasFormContentType)
+            return (null, null, null, BadRequest("Send the song and the request as a form."));
+
+        var form = await http.Request.ReadFormAsync(cancellationToken);
+        if (form.Files.GetFile("audio") is not { Length: > 0 } audio)
+            return (null, null, null, BadRequest("Choose a song."));
+        var extension = Path.GetExtension(audio.FileName).ToLowerInvariant();
+        if (!JobLimits.AudioExtensions.Contains(extension))
+            return (null, null, null, BadRequest("The song must be an .mp3, .ogg or .wav file."));
+        if (audio.Length > JobLimits.MaxAudioBytes)
+            return (null, null, null, Results.Problem($"The song is larger than {JobLimits.MaxAudioBytes / 1024 / 1024} MB.", statusCode: StatusCodes.Status413PayloadTooLarge));
+        return (form, audio, extension, null);
+    }
+
+    /// <summary>The form's "request" field, or null when it isn't valid JSON of that shape.</summary>
+    private static T? Deserialize<T>(IFormCollection form) where T : class
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<T>(form["request"].ToString(), Json);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static async Task SaveSongAsync(JobStore jobs, Job job, IFormFile audio, CancellationToken cancellationToken)
+    {
         try
         {
             await using var stream = audio.OpenReadStream();
@@ -123,12 +196,12 @@ public static class JobEndpoints
             jobs.Fail(job, "The song's upload didn't finish.");
             throw;
         }
-        jobs.Assigned(job, agent.AgentId);
+    }
 
-        // Not the request's token: once the song is saved, the job must reach the PC even if the page went away.
-        await agentHub.Clients.Client(agent.ConnectionId)
-            .SendAsync(Protocol.ToAgent.Assign, new JobAssignment(job.Id, request, job.AudioExtension), CancellationToken.None);
-        return Results.Ok(new Started(job.Id));
+    private static async Task TellSilentAsync(IHubContext<BrowserHub> browsers, string workspace, IReadOnlyList<Job> silent)
+    {
+        foreach (var stale in silent)
+            await browsers.Clients.Group(workspace).SendAsync(Protocol.ToBrowser.Failed, stale.Id, stale.Error, CancellationToken.None);
     }
 
     private static IResult BadRequest(string message) => Results.Problem(message, statusCode: StatusCodes.Status400BadRequest);

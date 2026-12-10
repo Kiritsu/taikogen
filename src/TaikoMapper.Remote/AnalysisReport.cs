@@ -1,0 +1,52 @@
+namespace TaikoMapper.Remote;
+
+/// <summary>
+/// What the agent found in a song, for the analysis page to draw: the same timing, onset detection and grid snapping
+/// generation starts from. The site only stores and serves it. Signals are sent as one byte per frame (base64), scaled
+/// so 255 is a loud frame: a 5-minute song is about 1 MB.
+/// </summary>
+/// <param name="DurationMs">The decoded song's length.</param>
+/// <param name="Strength">How sharply the sound rises at each moment (spectral flux): the onset detection function.</param>
+/// <param name="Spectrum">How loud each frequency band is at each moment, from the lowest band up.</param>
+/// <param name="Onsets">The peaks picked from <paramref name="Strength"/>, each snapped to the beat grid.</param>
+public sealed record AnalysisReport(
+    double DurationMs,
+    AnalysisTiming Timing,
+    AnalysisSignal Strength,
+    AnalysisSpectrum Spectrum,
+    IReadOnlyList<AnalysisOnset> Onsets);
+
+/// <summary>The song's timing.</summary>
+/// <param name="Segments">One per tempo region, in order (osu!'s uninherited timing points).</param>
+/// <param name="Confidence">How sure the tempo detection was, 0–1.</param>
+/// <param name="Candidates">The tempos it weighed, best first.</param>
+public sealed record AnalysisTiming(
+    IReadOnlyList<AnalysisSegment> Segments,
+    double Confidence,
+    bool BpmOverridden,
+    bool OffsetOverridden,
+    IReadOnlyList<AnalysisTempo> Candidates);
+
+/// <param name="StartMs">Where the segment's first beat (and bar) is.</param>
+public sealed record AnalysisSegment(double StartMs, double Bpm, int BeatsPerMeasure);
+
+/// <param name="Strength">How strongly the song repeats at this tempo, relative to the best candidate.</param>
+public sealed record AnalysisTempo(double Bpm, double Strength);
+
+/// <summary>A signal sampled at <paramref name="FrameRate"/>: frame i is at <paramref name="FirstMs"/> + i · 1000 / FrameRate.</summary>
+/// <param name="Values">Base64, one byte per frame: 0–255 for 0 to the song's loud frames (its 99.5th percentile).</param>
+public sealed record AnalysisSignal(double FrameRate, double FirstMs, string Values);
+
+/// <summary>A spectrogram: <paramref name="Bands"/> log-spaced frequency bands per frame, from the lowest up.</summary>
+/// <param name="Values">Base64, one byte per band per frame (frame-major): each band's loudness on a log scale, from
+/// its own quiet (5th percentile) to its own loud (99.5th).</param>
+public sealed record AnalysisSpectrum(double FrameRate, double FirstMs, int Bands, double MinHz, double MaxHz, string Values);
+
+/// <summary>A detected onset and where it snapped.</summary>
+/// <param name="TimeMs">Where it was detected.</param>
+/// <param name="Strength">Its peak, on <see cref="AnalysisReport.Strength"/>'s scale (0–1, can exceed 1).</param>
+/// <param name="SnappedMs">The grid tick it snapped to.</param>
+/// <param name="Divisor">That tick's beat divisor, the coarsest grid it is on: 1 (on the beat), 2 (1/2), 3 (1/3), 4, 6, 8, 12 or 16.</param>
+/// <param name="ResidualMs">How far the onset was from the tick (onset − tick: positive is late).</param>
+/// <param name="OnTick">Close enough to the tick to count as on the grid.</param>
+public sealed record AnalysisOnset(double TimeMs, double Strength, double SnappedMs, int Divisor, double ResidualMs, bool OnTick);

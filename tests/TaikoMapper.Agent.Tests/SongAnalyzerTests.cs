@@ -1,0 +1,88 @@
+using System.Text.Json;
+using NUnit.Framework;
+using TaikoMapper.Agent;
+using TaikoMapper.Audio.Decoding;
+using TaikoMapper.Remote;
+
+namespace TaikoMapper.Agent.Tests;
+
+public class SongAnalyzerTests
+{
+    private const int Rate = 44100;
+
+    /// <summary>A kick (a falling low tone) on every beat at <paramref name="bpm"/>, from <paramref name="firstBeatMs"/>.</summary>
+    private static MonoAudio Kicks(double bpm, double firstBeatMs, double seconds)
+    {
+        var samples = new float[(int)(seconds * Rate)];
+        var random = new Random(1);
+        for (var beat = firstBeatMs / 1000.0; beat < seconds; beat += 60.0 / bpm)
+        {
+            var start = (int)(beat * Rate);
+            for (var i = 0; i < Rate / 8 && start + i < samples.Length; i++)
+            {
+                var t = (double)i / Rate;
+                var envelope = Math.Exp(-t * 30);
+                samples[start + i] += (float)(envelope * (0.8 * Math.Sin(2 * Math.PI * (55 + 90 * Math.Exp(-t * 40)) * t) + 0.2 * (random.NextDouble() * 2 - 1)));
+            }
+        }
+        return new MonoAudio(samples, Rate);
+    }
+
+    [Test]
+    public void The_report_has_the_songs_timing_onsets_and_signals()
+    {
+        var report = SongAnalyzer.Analyze(Kicks(120, 250, 16), new AnalysisRequest());
+
+        var strength = Convert.FromBase64String(report.Strength.Values);
+        var spectrum = Convert.FromBase64String(report.Spectrum.Values);
+        var kicks = Enumerable.Range(0, 32).Select(i => 250 + i * 500.0).ToList();
+        var found = kicks.Count(k => report.Onsets.Any(o => Math.Abs(o.TimeMs - k) < 25));
+        Assert.Multiple(() =>
+        {
+            Assert.That(report.DurationMs, Is.EqualTo(16000).Within(1));
+            Assert.That(report.Timing.Segments, Has.Count.GreaterThanOrEqualTo(1));
+            Assert.That(report.Timing.Segments[0].Bpm % 120, Is.EqualTo(0).Within(0.5).Or.EqualTo(120).Within(0.5), "120 BPM or a multiple");
+            Assert.That(found, Is.GreaterThanOrEqualTo(30), "an onset at (nearly) every kick");
+            Assert.That(report.Onsets.Max(o => o.Strength), Is.GreaterThan(0.5), "kicks are the loud frames");
+            Assert.That(strength.Length, Is.EqualTo(16.0 * report.Strength.FrameRate).Within(10), "one byte a frame");
+            Assert.That(report.Spectrum.Bands, Is.EqualTo(16));
+            Assert.That(spectrum.Length % report.Spectrum.Bands, Is.Zero);
+            Assert.That(spectrum.Length / report.Spectrum.Bands, Is.EqualTo(16.0 * report.Spectrum.FrameRate).Within(5));
+            Assert.That(report.Onsets.Select(o => o.TimeMs), Is.Ordered);
+        });
+    }
+
+    [Test]
+    public void Timing_set_by_hand_is_used()
+    {
+        var report = SongAnalyzer.Analyze(Kicks(120, 250, 8), new AnalysisRequest(Bpm: 100, OffsetMs: 40));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(report.Timing.BpmOverridden, Is.True);
+            Assert.That(report.Timing.OffsetOverridden, Is.True);
+            Assert.That(report.Timing.Segments.Single().Bpm, Is.EqualTo(100));
+            Assert.That(report.Timing.Segments.Single().StartMs, Is.EqualTo(40));
+        });
+    }
+
+    /// <summary>The names js/analyze.js reads (the agent writes the report with JsonSerializerDefaults.Web).</summary>
+    [Test]
+    public void The_report_has_the_names_the_page_reads()
+    {
+        var report = SongAnalyzer.Analyze(Kicks(120, 250, 4), new AnalysisRequest());
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(report, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        var root = json.RootElement;
+
+        string[] Names(JsonElement element) => [.. element.EnumerateObject().Select(p => p.Name)];
+        Assert.Multiple(() =>
+        {
+            Assert.That(Names(root), Is.SupersetOf(new[] { "durationMs", "timing", "strength", "spectrum", "onsets" }));
+            Assert.That(Names(root.GetProperty("timing")), Is.SupersetOf(new[] { "segments", "confidence", "bpmOverridden", "offsetOverridden", "candidates" }));
+            Assert.That(Names(root.GetProperty("timing").GetProperty("segments")[0]), Is.SupersetOf(new[] { "startMs", "bpm", "beatsPerMeasure" }));
+            Assert.That(Names(root.GetProperty("strength")), Is.SupersetOf(new[] { "frameRate", "firstMs", "values" }));
+            Assert.That(Names(root.GetProperty("spectrum")), Is.SupersetOf(new[] { "frameRate", "firstMs", "bands", "values" }));
+            Assert.That(Names(root.GetProperty("onsets")[0]), Is.SupersetOf(new[] { "timeMs", "strength", "snappedMs", "divisor", "residualMs", "onTick" }));
+        });
+    }
+}

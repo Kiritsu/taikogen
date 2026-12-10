@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net.Http.Headers;
+using System.Text.Json;
 using TaikoMapper.Beatmap.Conversion;
 using TaikoMapper.Beatmap.IO;
 using TaikoMapper.Ml.Inference;
@@ -15,12 +16,49 @@ public sealed record LoadedModel(string Path, string Label, ModelConfig Config, 
 /// <summary>A finished job: what goes back to the site, and where a copy of the .osz was kept on this PC (if asked).</summary>
 public sealed record JobOutcome(JobResult Result, string? KeptOsz);
 
+/// <summary>A finished analysis: what goes back to the site, and the report it uploaded.</summary>
+public sealed record AnalysisOutcome(JobResult Result, AnalysisReport Report);
+
 /// <summary>
 /// Runs one job: downloads the song, generates every difficulty (reporting each step), packages the .osz, uploads it
-/// and optionally keeps a copy. Its temporary files are deleted whatever happens.
+/// and optionally keeps a copy — or, for an analysis, analyses the song and uploads the report. Its temporary files
+/// are deleted whatever happens.
 /// </summary>
 public sealed class JobRunner(HttpClient http, Action<string> log)
 {
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    /// <param name="report">Sends a step to the site (in order).</param>
+    public async Task<AnalysisOutcome> AnalyzeAsync(AnalysisAssignment assignment, Action<JobProgress> report, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(assignment);
+        if (JobLimits.Problem(assignment.Request) is { } problem)
+            throw new InvalidOperationException(problem);
+        var folder = JobFolder(assignment.JobId, assignment.AudioExtension);
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            report(new JobProgress(assignment.JobId, JobStage.Downloading));
+            var audioPath = Path.Combine(folder, "audio" + assignment.AudioExtension);
+            await DownloadAsync(Protocol.Routes.JobAudio(assignment.JobId), audioPath, cancellationToken);
+
+            report(new JobProgress(assignment.JobId, JobStage.Analyzing));
+            var analysis = await Task.Run(() => SongAnalyzer.Analyze(audioPath, assignment.Request), cancellationToken);
+
+            report(new JobProgress(assignment.JobId, JobStage.Uploading));
+            var reportPath = Path.Combine(folder, "analysis.json");
+            await using (var file = File.Create(reportPath))
+                await JsonSerializer.SerializeAsync(file, analysis, Json, cancellationToken);
+            await UploadAsync(Protocol.Routes.JobUpload(assignment.JobId), reportPath, "application/json", cancellationToken);
+
+            return new AnalysisOutcome(new JobResult(assignment.JobId, [], clock.Elapsed.TotalSeconds), analysis);
+        }
+        finally
+        {
+            DeleteFolder(folder);
+        }
+    }
+
     /// <param name="report">Sends a step to the site (in order).</param>
     /// <param name="keepIn">A folder to keep a copy of the .osz in, or null.</param>
     public async Task<JobOutcome> RunAsync(
@@ -28,24 +66,16 @@ public sealed class JobRunner(HttpClient http, Action<string> log)
     {
         ArgumentNullException.ThrowIfNull(assignment);
         ArgumentNullException.ThrowIfNull(model);
-        // The id names a folder that is deleted afterwards: only the site's own format (32 hex digits) is accepted.
-        if (assignment.JobId is not { Length: 32 } jobId || !jobId.All(char.IsAsciiHexDigitLower))
-            throw new InvalidOperationException("The website sent a job with an invalid id.");
+        var jobId = assignment.JobId;
         var request = assignment.Request;
         if (JobLimits.Problem(request) is { } problem)
             throw new InvalidOperationException(problem);
-        if (!JobLimits.AudioExtensions.Contains(assignment.AudioExtension))
-            throw new InvalidOperationException($"Can't decode {assignment.AudioExtension} songs.");
 
         var authorId = -1;
         if (request.Author is { } author && !model.Config.Authors.TryGetValue(author, out authorId))
             throw new InvalidOperationException($"This PC's model has no mapper named '{author}'.");
 
-        var root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "taikomapper-agent"));
-        var folder = Path.GetFullPath(Path.Combine(root, jobId));
-        if (!folder.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("The website sent a job with an invalid id.");
-        Directory.CreateDirectory(folder);
+        var folder = JobFolder(jobId, assignment.AudioExtension);
         var clock = Stopwatch.StartNew();
         try
         {
@@ -66,7 +96,7 @@ public sealed class JobRunner(HttpClient http, Action<string> log)
             MapsetPackager.Write(oszPath, audioPath, metadata, [.. results.Select(r => new MapsetDifficulty(r.Name, r.Chart))]);
 
             report(new JobProgress(assignment.JobId, JobStage.Uploading));
-            await UploadAsync(Protocol.Routes.JobUpload(assignment.JobId), oszPath, cancellationToken);
+            await UploadAsync(Protocol.Routes.JobUpload(assignment.JobId), oszPath, "application/x-osu-beatmap-archive", cancellationToken);
 
             foreach (var r in results)
                 log($"  {r.Name,-14} {r.TargetStars,5:F2}★ → {r.StarRating,5:F2}★  {r.Chart.NoteCount,5} notes{(r.IsThinned ? "  (thinned)" : "")}");
@@ -80,14 +110,36 @@ public sealed class JobRunner(HttpClient http, Action<string> log)
         }
         finally
         {
-            try
-            {
-                Directory.Delete(folder, recursive: true);
-            }
-            catch (IOException)
-            {
-                // Best effort: the OS cleans the temp folder eventually.
-            }
+            DeleteFolder(folder);
+        }
+    }
+
+    /// <summary>Checks the job's id and song format, and makes the job's temporary folder.</summary>
+    private static string JobFolder(string jobId, string audioExtension)
+    {
+        // The id names a folder that is deleted afterwards: only the site's own format (32 hex digits) is accepted.
+        if (jobId is not { Length: 32 } || !jobId.All(char.IsAsciiHexDigitLower))
+            throw new InvalidOperationException("The website sent a job with an invalid id.");
+        if (!JobLimits.AudioExtensions.Contains(audioExtension))
+            throw new InvalidOperationException($"Can't decode {audioExtension} songs.");
+
+        var root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "taikomapper-agent"));
+        var folder = Path.GetFullPath(Path.Combine(root, jobId));
+        if (!folder.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The website sent a job with an invalid id.");
+        Directory.CreateDirectory(folder);
+        return folder;
+    }
+
+    private static void DeleteFolder(string folder)
+    {
+        try
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+        catch (IOException)
+        {
+            // Best effort: the OS cleans the temp folder eventually.
         }
     }
 
@@ -134,11 +186,11 @@ public sealed class JobRunner(HttpClient http, Action<string> log)
         await response.Content.CopyToAsync(file, cancellationToken);
     }
 
-    private async Task UploadAsync(string path, string oszPath, CancellationToken cancellationToken)
+    private async Task UploadAsync(string path, string filePath, string contentType, CancellationToken cancellationToken)
     {
-        await using var file = File.OpenRead(oszPath);
+        await using var file = File.OpenRead(filePath);
         using var content = new StreamContent(file);
-        content.Headers.ContentType = new MediaTypeHeaderValue("application/x-osu-beatmap-archive");
+        content.Headers.ContentType = new MediaTypeHeaderValue(contentType);
         using var response = await http.PutAsync(path, content, cancellationToken);
         response.EnsureSuccessStatusCode();
     }

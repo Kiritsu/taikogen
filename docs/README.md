@@ -27,7 +27,7 @@ Read in order:
 7. **[Architecture](07-architecture.md)** — the projects, their dependencies, and the cross-cutting
    design principles (determinism, official difficulty, inspectability).
 8. **[The website and the agent](08-website.md)** — making mapsets from a web page, generated on each person's own
-   PC: pairing, the job relay, live progress.
+   PC: pairing, the job relay, live progress; and analysing a song on a zoomable timeline.
 
 A **[glossary](glossary.md)** collects the recurring terms.
 

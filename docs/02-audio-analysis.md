@@ -12,6 +12,19 @@ Audio on disk is compressed (MP3, Ogg Vorbis) or packed (WAV). The first step
 **samples** — amplitude over time — and downmixes to a single (mono) channel resampled to 44.1 kHz.
 WAV is read with NAudio, MP3 with NLayer, Ogg with NVorbis.
 
+An MP3 is a chain of **frames**, each 1,152 samples (24–26 ms). Losing one moves everything after it a
+frame earlier, so the song drifts against its beat grid. NLayer's own file reader does exactly that,
+silently: its bit reservoir (an 8 KiB ring of frame data that later frames borrow from) takes "just
+wrapped around" for "empty". The frame after that point decodes to nothing and is skipped. Constant-bitrate
+48 kHz files lose a frame every 2,048 frames (~49 s); 44.1 kHz files lose one here and there. So
+[`Mp3FrameScanner`](../src/TaikoMapper.Audio/Decoding/Mp3FrameScanner.cs) finds the frames itself, skipping
+tags and the encoder's info frame like NLayer does, so songs still start on the same sample. Then
+[`Mp3Decoder`](../src/TaikoMapper.Audio/Decoding/Mp3Decoder.cs) feeds them one by one to NLayer's frame
+decoder. Before a frame that would hit the wrap, it resets the decoder and replays the few frames before,
+which restores its state exactly. Every frame comes out as its own length of audio; one that is damaged
+becomes silence of that length. The result matches BASS, osu!'s audio engine, to rounding, apart from the
+start padding below.
+
 One subtlety matters for timing: MP3 and Ogg encoders prepend a small amount of silent **decoder
 padding**, so a naively decoded compressed file is a few tens of milliseconds late relative to what
 osu! plays. The decoder trims a fixed delay per format (measured against human-timed osu! maps with

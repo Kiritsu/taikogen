@@ -1,6 +1,5 @@
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
-using NLayer;
 using NVorbis;
 
 namespace TaikoMapper.Audio.Decoding;
@@ -8,8 +7,8 @@ namespace TaikoMapper.Audio.Decoding;
 /// <summary>
 /// Decodes .wav / .mp3 / .ogg into a mono <see cref="MonoAudio"/> at a fixed
 /// sample rate. All decoders are managed and cross-platform:
-/// WAV via NAudio.Core, MP3 via NLayer, OGG (Vorbis) via NVorbis. Resampling
-/// uses NAudio's managed WDL resampler.
+/// WAV via NAudio.Core, MP3 via NLayer's frame decoder (driven by <see cref="Mp3Decoder"/>),
+/// OGG (Vorbis) via NVorbis. Resampling uses NAudio's managed WDL resampler.
 /// </summary>
 /// <remarks>
 /// Decode is a one-shot path (not the per-frame analysis hot path), so the
@@ -20,7 +19,6 @@ public static class AudioDecoder
     public const int DefaultSampleRate = 44100;
 
     private const int ChunkFrames = 16384;
-    private const int Mp3FrameSamples = 1152; // per channel, in an MPEG-1 Layer III frame
 
     // Compressed formats carry an encoder/decoder delay (leading padding) that osu!'s
     // audio engine strips but our managed decoders do not. Left in, every detected
@@ -79,40 +77,10 @@ public static class AudioDecoder
         return ReadAll(samples.Read, samples.WaveFormat.Channels, samples.WaveFormat.SampleRate);
     }
 
+    // Not NLayer's MpegFile reader: it drops frames (see Mp3Decoder). Each frame becomes its own length of audio, so
+    // the song keeps its time from start to end.
     private static (float[] interleaved, int channels, int sampleRate) DecodeMp3(string path)
-    {
-        using var mp3 = new MpegFile(path);
-        var channels = Math.Max(1, mp3.Channels);
-        var silence = 0L; // floats of silence still owed for frames that failed to decode
-
-        // NLayer throws on a damaged frame — on real osu! songs, at the very first one, which lost the whole song — but
-        // has already moved past it. Read one frame's worth at a time and stand in silence of the length it skipped,
-        // so the audio after it keeps its time.
-        int Read(float[] buffer, int offset, int count)
-        {
-            count = Math.Min(count, Mp3FrameSamples * channels);
-            if (silence > 0)
-            {
-                var zeros = (int)Math.Min(count, silence);
-                Array.Clear(buffer, offset, zeros);
-                silence -= zeros;
-                return zeros;
-            }
-
-            var before = mp3.Position; // bytes of decoded float output
-            try
-            {
-                return mp3.ReadSamples(buffer, offset, count);
-            }
-            catch (Exception ex) when (ex is ArgumentException or IndexOutOfRangeException or InvalidOperationException)
-            {
-                silence = (mp3.Position - before) / sizeof(float);
-                return silence > 0 ? Read(buffer, offset, count) : 0; // no progress: end here rather than loop
-            }
-        }
-
-        return ReadAll(Read, mp3.Channels, mp3.SampleRate);
-    }
+        => Mp3Decoder.Decode(File.ReadAllBytes(path));
 
     private static (float[] interleaved, int channels, int sampleRate) DecodeOgg(string path)
     {

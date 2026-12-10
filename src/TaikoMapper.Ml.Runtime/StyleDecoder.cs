@@ -119,9 +119,15 @@ public sealed class StyleDecoder
     /// weights learns each token's probability scaled by its weight); a larger weight makes a token rarer still. Null
     /// takes the model's probabilities as they are.
     /// </param>
+    /// <param name="allowedAt">
+    /// Optional: per tick ([features.Count]), which tokens may be sampled on that tick ([Vocab]), on top of
+    /// <paramref name="allowed"/>. A null row adds nothing; rows may be shared between ticks. Where a tick's row and the
+    /// transition from the previous token together would leave no token, the row is ignored for that tick.
+    /// </param>
     public int[] Decode(
         IReadOnlyList<float[]> features, double temperature, int seed,
-        bool[]? allowed = null, bool[]? unsharpened = null, float[]? weights = null)
+        bool[]? allowed = null, bool[]? unsharpened = null, float[]? weights = null,
+        IReadOnlyList<bool[]?>? allowedAt = null)
     {
         ArgumentNullException.ThrowIfNull(features);
         var vocab = _runtime.Vocab;
@@ -131,6 +137,8 @@ public sealed class StyleDecoder
             throw new ArgumentException($"Expected one flag per token ({vocab}).", nameof(unsharpened));
         if (weights is not null && (weights.Length != vocab || weights.Any(w => !(w > 0) || !float.IsFinite(w))))
             throw new ArgumentException($"Expected one positive weight per token ({vocab}).", nameof(weights));
+        if (allowedAt is not null && (allowedAt.Count != features.Count || allowedAt.Any(row => row is not null && row.Length != vocab)))
+            throw new ArgumentException($"Expected one row per tick ({features.Count}), each null or one flag per token ({vocab}).", nameof(allowedAt));
         Reset();
 
         Span<float> logWeights = stackalloc float[vocab];
@@ -149,6 +157,8 @@ public sealed class StyleDecoder
             Step(features[t], previous, logits);
             if (allowed is not null)
                 Mask(logits, allowed.AsSpan(previous * vocab, vocab));
+            if (allowedAt?[t] is { } row && LeavesAny(logits, row))
+                Mask(logits, row);
             var r = rng.NextDouble();
             if (unsharpened is null)
             {
@@ -194,6 +204,15 @@ public sealed class StyleDecoder
                 logits[i] = float.NegativeInfinity;
         Softmax(logits, temperature, probs);
         return Sample(probs, (r - mass) / (1.0 - mass));
+    }
+
+    /// <summary>Whether some token not masked out yet is also in <paramref name="allowed"/>.</summary>
+    private static bool LeavesAny(ReadOnlySpan<float> logits, ReadOnlySpan<bool> allowed)
+    {
+        for (var i = 0; i < logits.Length; i++)
+            if (allowed[i] && !float.IsNegativeInfinity(logits[i]))
+                return true;
+        return false;
     }
 
     private static void Mask(Span<float> logits, ReadOnlySpan<bool> allowed)

@@ -80,7 +80,7 @@ public sealed class StyleGenerator
 
         var decoder = model.CreateDecoder(authorId < 0 ? model.GenericStyleVector() : model.StyleVector(authorId));
         var transitions = TaikoTokens.Transitions(model.Vocab); // rolls stay well-formed; null for hits-only models
-        var unsharpened = TaikoTokens.Unsharpened(model.Vocab); // drum-roll starts, at the corpus's rate
+        var unsharpened = TaikoTokens.Unsharpened(model.Vocab); // drum-roll starts and swells, untouched by the temperature
         var unsharpenedWeights = unsharpened is null ? null : TaikoTokens.UnsharpenedWeights(model.Vocab, config.FillerWeight);
         var authorName = authorId < 0
             ? "generic"
@@ -253,7 +253,7 @@ public sealed class StyleGenerator
         }
 
         return new SongAnalysis(segments, ticksPerBeat, tokenGrid, features, tickTimes, metricLevels, onsetStrength,
-            SectionLoudness(analysis.Onsets, tickTimes));
+            SectionLoudness(analysis.Onsets, tickTimes), SwellMask.Build(onsetStrength, ticksPerBeat));
     }
 
     /// <summary>
@@ -307,7 +307,9 @@ public sealed class StyleGenerator
             for (var t = 0; t < song.Features.Length; t++)
                 MapFeatureExtractor.SetDifficulty(song.Features[t], conditioning * Math.Exp(options.Dynamics * song.SectionLoudness[t]));
 
-        var ids = decoder.Decode(song.Features, options.Temperature, options.Seed, transitions, unsharpened, unsharpenedWeights);
+        // Swells only over calm audio (SwellMask); a hits-only model has none to place.
+        var ids = decoder.Decode(song.Features, options.Temperature, options.Seed, transitions, unsharpened, unsharpenedWeights,
+            transitions is null ? null : song.SwellMask);
         var tokens = new TaikoToken[ids.Length];
         for (var t = 0; t < ids.Length; t++)
             tokens[t] = (TaikoToken)ids[t];
@@ -329,7 +331,8 @@ public sealed class StyleGenerator
         double[] tickTimesMs,
         int[] metricLevels,
         float[] onsetStrength,
-        float[] sectionLoudness)
+        float[] sectionLoudness,
+        bool[]?[]? swellMask)
     {
         public IReadOnlyList<TimingSegment> Segments { get; } = segments;
         public int TicksPerBeat { get; } = ticksPerBeat;
@@ -340,10 +343,12 @@ public sealed class StyleGenerator
         public float[] OnsetStrength { get; } = onsetStrength;
         /// <summary>Per tick, the section's loudness as a clipped z-score (see <see cref="StyleGenerator.SectionLoudness"/>).</summary>
         public float[] SectionLoudness { get; } = sectionLoudness;
+        /// <summary>Per tick, where a swell may start or go on (see <see cref="Inference.SwellMask"/>).</summary>
+        public bool[]?[]? SwellMask { get; } = swellMask;
         public bool IsEmpty { get; private init; }
         public TaikoChart EmptyChart { get; private init; } = null!;
 
         public static SongAnalysis Empty(TaikoChart chart) =>
-            new([], 0, null!, [], [], [], [], []) { IsEmpty = true, EmptyChart = chart };
+            new([], 0, null!, [], [], [], [], [], null) { IsEmpty = true, EmptyChart = chart };
     }
 }

@@ -68,14 +68,15 @@ public class UnsharpenedSamplingTests
     }
 
     [Test]
-    public void Drum_roll_starts_are_damped_on_top()
+    public void Drum_roll_starts_are_damped_and_swell_starts_boosted_on_top()
     {
         var weights = TaikoTokens.UnsharpenedWeights(TaikoTokens.Count, 0.2f);
 
         Assert.That(weights[(int)TaikoToken.DrumRoll], Is.EqualTo(1f / TaikoTokens.DrumRollDamping));
         Assert.That(weights[(int)TaikoToken.LargeDrumRoll], Is.EqualTo(1f / TaikoTokens.DrumRollDamping));
         Assert.That(weights[(int)TaikoToken.None], Is.EqualTo(0.2f));
-        Assert.That(weights[(int)TaikoToken.Swell], Is.EqualTo(1f));
+        Assert.That(weights[(int)TaikoToken.Swell], Is.EqualTo(1f / TaikoTokens.SwellBoost));
+        Assert.That(weights[(int)TaikoToken.SwellHold], Is.EqualTo(0.2f), "a swell's hold, like any filler, only has the class weight divided out");
     }
 
     [Test]
@@ -115,12 +116,12 @@ public class UnsharpenedSamplingTests
     }
 
     [Test]
-    public void Only_drum_roll_starts_are_unsharpened()
+    public void Drum_roll_starts_and_swells_are_unsharpened()
     {
         Assert.That(TaikoTokens.Unsharpened(TaikoTokens.HitsOnly), Is.Null, "a model from before rolls has none");
 
         var flags = TaikoTokens.Unsharpened(TaikoTokens.Count)!;
         var flagged = Enumerable.Range(0, flags.Length).Where(i => flags[i]).Select(i => (TaikoToken)i);
-        Assert.That(flagged, Is.EquivalentTo(new[] { TaikoToken.DrumRoll, TaikoToken.LargeDrumRoll }));
+        Assert.That(flagged, Is.EquivalentTo(new[] { TaikoToken.DrumRoll, TaikoToken.LargeDrumRoll, TaikoToken.Swell, TaikoToken.SwellHold }));
     }
 }

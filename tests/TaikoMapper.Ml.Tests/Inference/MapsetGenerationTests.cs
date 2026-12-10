@@ -179,6 +179,49 @@ public class MapsetGenerationTests
     }
 
     [Test]
+    public void No_swell_over_a_song_that_never_rests()
+    {
+        // A click on every beat: busy throughout. A model that likes swells places drum rolls, never a swell.
+        var (model, config) = RandomModel(seed: 6, rollHeavy: true);
+
+        var chart = new StyleGenerator(FakeRating).GenerateMapset(_audio, model, config, -1, [new(3.0)], new GenerationOptions(Seed: 2))[0].Chart;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(chart.Rolls.Where(r => r.Kind == RollKind.Swell), Is.Empty);
+            Assert.That(chart.Rolls.Where(r => r.Kind == RollKind.DrumRoll), Is.Not.Empty);
+        });
+    }
+
+    [Test]
+    public void Swells_only_fall_where_the_song_rests()
+    {
+        // Clicks on every beat, but none from 6 to 10 s: a swell may only be in that break, and end before the clicks return.
+        var samples = TestAudio.ClickTrack(bpm: 130, offsetMs: 300, seconds: 14);
+        Array.Clear(samples, 6 * TestAudio.SampleRate, 4 * TestAudio.SampleRate);
+        var audio = Path.Combine(Path.GetTempPath(), $"taiko-break-{Guid.NewGuid():N}.wav");
+        TestAudio.WriteWav(audio, samples);
+        try
+        {
+            var (model, config) = RandomModel(seed: 6, rollHeavy: true);
+
+            var chart = new StyleGenerator(FakeRating).GenerateMapset(audio, model, config, -1, [new(3.0)], new GenerationOptions(Seed: 2))[0].Chart;
+
+            var swells = chart.Rolls.Where(r => r.Kind == RollKind.Swell).ToList();
+            Assert.Multiple(() =>
+            {
+                Assert.That(swells, Is.Not.Empty);
+                Assert.That(swells.Select(s => s.StartMs), Is.All.GreaterThanOrEqualTo(6000.0));
+                Assert.That(swells.Select(s => s.EndMs), Is.All.LessThanOrEqualTo(10000.0));
+            });
+        }
+        finally
+        {
+            File.Delete(audio);
+        }
+    }
+
+    [Test]
     public void A_model_trained_before_rolls_still_generates()
     {
         var (model, config) = RandomModel(seed: 7, vocab: TaikoTokens.HitsOnly);

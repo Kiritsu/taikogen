@@ -129,11 +129,24 @@ public static class TaikoTokens
     public const float DrumRollDamping = 0.45f;
 
     /// <summary>
+    /// How much likelier than the model's probability (training's class weights divided out) generation makes a swell start.
+    /// Generation only lets swells be over calm audio (<see cref="Inference.SwellMask"/>), which takes away most of the ticks
+    /// where the model would start one. Measured with model-v4 at 2.5, 4.5 and 6★ (generic style, seed 1): at the model's
+    /// own rate, maps of 32 songs had 0.82 swells each and maps of 24 other songs 0.68, against 0.78 and 1.19 before swells
+    /// were confined (human maps of the same songs: 1.95 and 2.36); ×1.7, 1.14 and 1.10, with no more of them where a human
+    /// maps notes.
+    /// </summary>
+    public const float SwellBoost = 1.7f;
+
+    /// <summary>
     /// Which tokens generation samples at the corpus's own rate, untouched by the temperature ([<paramref name="vocab"/>]):
-    /// the drum-roll starts. A drum roll could start on any of many ticks, each with a tiny probability, and a temperature
-    /// below 1 shrinks tiny probabilities far more than large ones: at the default 0.8, model-v4 started 0.26 drum rolls
-    /// a map where human maps of the same 32 songs had 0.66. Swells sit in clear gaps and keep a human rate when sharpened,
-    /// as do notes. Null when the vocabulary has no rolls. See <see cref="UnsharpenedWeights"/> for their rate.
+    /// the drum-roll starts, and a swell's start and hold. A drum roll could start on any of many ticks, each with a tiny
+    /// probability, and a temperature below 1 shrinks tiny probabilities far more than large ones: at the default 0.8,
+    /// model-v4 started 0.26 drum rolls a map where human maps of the same 32 songs had 0.66. A swell's start is as rare.
+    /// Its hold is the opposite, the likely token inside a swell, which the temperature makes likelier still, so swells
+    /// lasted longer than the model meant: over calm audio, a tenth of them were 31 beats or longer on those 32 songs and
+    /// 15 on 24 others; with the hold drawn at its own rate, 13 and 12.5 (human maps of the same songs: 12 and 13.5). Null
+    /// when the vocabulary has no rolls. See <see cref="UnsharpenedWeights"/> for their rate.
     /// </summary>
     public static bool[]? Unsharpened(int vocab)
     {
@@ -144,18 +157,23 @@ public static class TaikoTokens
 
         var unsharpened = new bool[vocab];
         unsharpened[(int)TaikoToken.DrumRoll] = unsharpened[(int)TaikoToken.LargeDrumRoll] = true;
+        unsharpened[(int)TaikoToken.Swell] = unsharpened[(int)TaikoToken.SwellHold] = true;
         return unsharpened;
     }
 
     /// <summary>
     /// What the <see cref="Unsharpened"/> draw divides each token's probability by ([<paramref name="vocab"/>]): training's
-    /// <see cref="ClassWeights"/>, to undo their skew, with drum-roll starts further damped by <see cref="DrumRollDamping"/>.
+    /// <see cref="ClassWeights"/>, to undo their skew, with drum-roll starts further damped by <see cref="DrumRollDamping"/>
+    /// and swell starts boosted by <see cref="SwellBoost"/>.
     /// </summary>
     public static float[] UnsharpenedWeights(int vocab, float fillerWeight)
     {
         var weights = ClassWeights(vocab, fillerWeight);
         if (vocab > HitsOnly)
+        {
             weights[(int)TaikoToken.DrumRoll] = weights[(int)TaikoToken.LargeDrumRoll] = 1f / DrumRollDamping;
+            weights[(int)TaikoToken.Swell] = 1f / SwellBoost;
+        }
         return weights;
     }
 }

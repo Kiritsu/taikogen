@@ -29,12 +29,13 @@ With features in hand, the model writes tokens left to right:
    state forward;
 3. turn the output logits into probabilities, scaled by a **temperature**, and **sample** one token —
    among those that may follow the previous one: a roll's start must be followed by its hold, and a hold
-   may only continue a roll of its own kind, so every drum roll and swell comes out whole;
+   may only continue a roll of its own kind, so every drum roll and swell comes out whole; and among those
+   allowed on this tick: a swell only over calm audio (below);
 4. feed that token back in as the previous token for the next tick.
 
 Sampling (rather than always taking the most likely token) gives the map variety; **temperature**
 controls how adventurous it is — low is conservative and clean, high is more varied. A drum roll's start is
-the exception: each tick first draws whether one starts, at the corpus's rate, and only the other tokens are
+the exception (and swells, below): each tick first draws whether one starts, at the corpus's rate, and only the other tokens are
 sharpened by the temperature ([`TaikoTokens.Unsharpened`](../src/TaikoMapper.Ml/Representation/TaikoToken.cs)). A
 drum roll could start on any of many ticks, each with a tiny probability, and a temperature below 1 shrinks tiny
 probabilities far more than large ones: at the default 0.8, drum rolls had all but vanished (0.26 a map, against
@@ -46,6 +47,35 @@ All sampling draws
 from a single **seeded** RNG, so a given `(audio, model, author, difficulty, temperature, seed)`
 reproduces the exact same map. The **style** is the chosen author's embedding, or the generic centroid
 when no author is given.
+
+**Swells only where the song rests.** A player can finish a swell long before it ends (it is done once hit enough
+times), so a swell over a stretch with a rhythm leaves a hole with nothing to play while the song goes on. Human
+mappers put swells before or after a phrase, in a break, at the end; the model put them anywhere: in its maps of 32
+songs, 82% of swell beats lay where the human map of the same song (nearest star rating) has notes at half its usual
+density or more. So the decoder only lets a swell start or go on over **calm** audio
+([`SwellMask`](../src/TaikoMapper.Ml/Inference/SwellMask.cs)): where the onset strength averaged over ±½ beat is
+below 0.6× the song's mean. Of the signals on hand, it best tells where human maps have notes (loudness and onset
+counts do worse): on 111 human maps it was below 0.6 on 11% of the ticks next to a note, and on 53% of those inside
+gaps of 2+ beats. A swell ends ½ beat before the music picks up, and only starts where it can last ½ beat, so a short
+one still fits a pocket of calm. This is a per-tick mask on sampling, not a cleanup afterwards: where a swell may not
+be, the model writes what it would have instead, usually the rhythm, rather than the hole a deleted swell would
+leave. A swell's start and hold are also drawn at the model's own rate rather than sharpened: the temperature made the
+hold stickier (a tenth of swells over calm audio ran 31+ beats), and with most of its swell spots masked off, starts
+are drawn ×1.7 ([`TaikoTokens.SwellBoost`](../src/TaikoMapper.Ml/Representation/TaikoToken.cs)) to keep about as many
+swells as before. Measured with model-v4 at 2.5, 4.5 and 6★ (generic style, seed 1), on the 32 songs the mask was
+tuned on and on 24 others:
+
+| | swells per map | median length (beats) | swell beats over a human's rhythm | mean \|stars − target\| |
+|---|---|---|---|---|
+| 32 songs, human maps | 1.95 | 2.5 | 8% (against another difficulty of the set) | |
+| before | 0.78 | 6.5 | 82% | 0.224 |
+| after | 1.14 | 4.0 | 6.5% | 0.202 |
+| 24 other songs, human maps | 2.36 | 4.0 | 3% (against another difficulty of the set) | |
+| before | 1.19 | 7.0 | 63% | 0.208 |
+| after | 1.10 | 4.0 | 19% | 0.210 |
+
+With seed 2 on the 32 songs, 60% → 6%. What remains is mostly quiet passages that a human still maps: a soft rhythm
+and a rest look alike to onset strength.
 
 ## 5.3 Playability guards
 

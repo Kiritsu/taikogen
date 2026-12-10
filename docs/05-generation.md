@@ -33,7 +33,16 @@ With features in hand, the model writes tokens left to right:
 4. feed that token back in as the previous token for the next tick.
 
 Sampling (rather than always taking the most likely token) gives the map variety; **temperature**
-controls how adventurous it is — low is conservative and clean, high is more varied. All sampling draws
+controls how adventurous it is — low is conservative and clean, high is more varied. A drum roll's start is
+the exception: each tick first draws whether one starts, at the corpus's rate, and only the other tokens are
+sharpened by the temperature ([`TaikoTokens.Unsharpened`](../src/TaikoMapper.Ml/Representation/TaikoToken.cs)). A
+drum roll could start on any of many ticks, each with a tiny probability, and a temperature below 1 shrinks tiny
+probabilities far more than large ones: at the default 0.8, drum rolls had all but vanished (0.26 a map, against
+0.66 in human maps of the same songs). The draw uses the model's probability with training's class weights divided
+back out, since the weighted loss taught it to overstate placed tokens 5× ([docs/04](04-model-and-training.md)),
+damped ×0.45: even so corrected, maps started rolls about three times as often as human maps, at every difficulty.
+Damped, 32 songs' generated maps started 0.71 drum rolls each, against 0.66 in their human maps.
+All sampling draws
 from a single **seeded** RNG, so a given `(audio, model, author, difficulty, temperature, seed)`
 reproduces the exact same map. The **style** is the chosen author's embedding, or the generic centroid
 when no author is given.

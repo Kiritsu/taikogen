@@ -107,13 +107,35 @@ public sealed class StyleDecoder
     /// start of the sequence). A token not allowed after the previous one is never sampled; the rest share its
     /// probability. Null lets anything follow anything.
     /// </param>
-    public int[] Decode(IReadOnlyList<float[]> features, double temperature, int seed, bool[]? allowed = null)
+    /// <param name="unsharpened">
+    /// Optional: tokens drawn at their own probability, which the temperature leaves alone ([Vocab]). A temperature
+    /// below 1 suppresses a rare token whose probability is spread thinly over many ticks far more than it sharpens
+    /// anything else. The tick's one random draw first decides, at their summed probability, whether it takes one of
+    /// these tokens; if not, the rest are sampled at the temperature. Null applies the temperature to every token.
+    /// </param>
+    /// <param name="weights">
+    /// Optional, with <paramref name="unsharpened"/>: what the unsharpened draw divides each token's probability by
+    /// ([Vocab], all positive), before renormalizing. Training's class weights undo their skew (a model trained with
+    /// weights learns each token's probability scaled by its weight); a larger weight makes a token rarer still. Null
+    /// takes the model's probabilities as they are.
+    /// </param>
+    public int[] Decode(
+        IReadOnlyList<float[]> features, double temperature, int seed,
+        bool[]? allowed = null, bool[]? unsharpened = null, float[]? weights = null)
     {
         ArgumentNullException.ThrowIfNull(features);
         var vocab = _runtime.Vocab;
         if (allowed is not null && allowed.Length != (vocab + 1) * vocab)
             throw new ArgumentException($"Expected a {vocab + 1} × {vocab} table of allowed transitions.", nameof(allowed));
+        if (unsharpened is not null && unsharpened.Length != vocab)
+            throw new ArgumentException($"Expected one flag per token ({vocab}).", nameof(unsharpened));
+        if (weights is not null && (weights.Length != vocab || weights.Any(w => !(w > 0) || !float.IsFinite(w))))
+            throw new ArgumentException($"Expected one positive weight per token ({vocab}).", nameof(weights));
         Reset();
+
+        Span<float> logWeights = stackalloc float[vocab];
+        for (var i = 0; i < vocab; i++)
+            logWeights[i] = weights is null ? 0f : MathF.Log(weights[i]);
 
         var rng = new Random(seed);
         var temp = (float)Math.Max(temperature, 1e-3);
@@ -127,10 +149,51 @@ public sealed class StyleDecoder
             Step(features[t], previous, logits);
             if (allowed is not null)
                 Mask(logits, allowed.AsSpan(previous * vocab, vocab));
-            Softmax(logits, temp, probs);
-            previous = tokens[t] = Sample(probs, rng);
+            var r = rng.NextDouble();
+            if (unsharpened is null)
+            {
+                Softmax(logits, temp, probs);
+                previous = tokens[t] = Sample(probs, r);
+            }
+            else
+                previous = tokens[t] = SampleSplit(logits, temp, unsharpened, logWeights, probs, r);
         }
         return tokens;
+    }
+
+    /// <summary>
+    /// Samples with <paramref name="r"/>: the <paramref name="unsharpened"/> tokens at their own probability with the
+    /// weights divided out, the rest at <paramref name="temperature"/> in what is left. Overwrites <paramref name="logits"/>.
+    /// </summary>
+    private static int SampleSplit(
+        Span<float> logits, float temperature, ReadOnlySpan<bool> unsharpened, ReadOnlySpan<float> logWeights, Span<float> probs, double r)
+    {
+        for (var i = 0; i < logits.Length; i++)
+            probs[i] = logits[i] - logWeights[i]; // p ∝ p_model / weight
+        Softmax(probs, 1f, probs);
+        var mass = 0.0;
+        var lastUnsharpened = -1;
+        for (var i = 0; i < probs.Length; i++)
+            if (unsharpened[i] && probs[i] > 0)
+            {
+                mass += probs[i];
+                lastUnsharpened = i;
+            }
+
+        if (r < mass || mass >= 1.0 - 1e-9)
+        {
+            var acc = 0.0;
+            for (var i = 0; i < probs.Length; i++)
+                if (unsharpened[i] && probs[i] > 0 && (acc += probs[i]) >= r)
+                    return i;
+            return lastUnsharpened; // rounding left r past their total
+        }
+
+        for (var i = 0; i < logits.Length; i++)
+            if (unsharpened[i])
+                logits[i] = float.NegativeInfinity;
+        Softmax(logits, temperature, probs);
+        return Sample(probs, (r - mass) / (1.0 - mass));
     }
 
     private static void Mask(Span<float> logits, ReadOnlySpan<bool> allowed)
@@ -153,9 +216,8 @@ public sealed class StyleDecoder
             probs[i] /= sum;
     }
 
-    private static int Sample(ReadOnlySpan<float> probs, Random rng)
+    private static int Sample(ReadOnlySpan<float> probs, double r)
     {
-        var r = rng.NextDouble();
         var acc = 0.0;
         for (var i = 0; i < probs.Length; i++)
         {

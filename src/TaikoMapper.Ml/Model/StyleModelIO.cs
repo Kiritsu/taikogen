@@ -22,6 +22,13 @@ public sealed record ModelConfig(
 
     /// <summary>The model's vocabulary size; configs written before drum rolls and swells don't say, and are 5.</summary>
     public int Vocab { get; init; } = TaikoTokens.HitsOnly;
+
+    /// <summary>
+    /// The weight training's loss gave a tick with no note or a roll's hold, every other token weighing 1
+    /// (<see cref="TaikoTokens.ClassWeights"/>): the model overstates a placed token's odds by its inverse. Configs written
+    /// before it was saved don't say, and are 0.2: the floor, which any corpus at 48 ticks per beat falls to.
+    /// </summary>
+    public float FillerWeight { get; init; } = 0.2f;
 }
 
 /// <summary>Saves/loads a <see cref="TaikoStyleModel"/> as weights (<c>.dat</c>) plus a <c>.json</c> config sidecar.</summary>

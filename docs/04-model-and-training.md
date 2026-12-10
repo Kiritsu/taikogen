@@ -78,7 +78,10 @@ in ordinary RAM.
   learning; the placed tokens (hits and roll starts) keep equal weight, so their natural proportions (and
   the rarity of finishers and rolls) are preserved. A roll's hold ticks are filler like `None` and get its
   weight, so where a roll ends — a hold against the `None` after it — is learned at its natural odds.
-  The epoch line's *placed-acc* is the accuracy on hit and roll-start ticks.
+  That weight is the corpus's placed tokens per filler tick, held within [0.2, 1]; at 48 ticks per beat it is
+  always 0.2, so the model learns every placed token's odds against filler 5× too high. The difficulty search
+  reins in notes and the temperature swells, and the drum-roll draw divides the weight back out
+  ([docs/05](05-generation.md)). The epoch line's *placed-acc* is the accuracy on hit and roll-start ticks.
 - **Adam** optimizer with **gradient clipping** (the gradient's norm is capped at 1.0; the epoch line reports how
   many batches it caught). Without it, a full-corpus run blew up in its fourth epoch (loss 0.152 → 0.197,
   placed-acc 63.9 % → 56.4 %).
@@ -87,10 +90,10 @@ in ordinary RAM.
 
 Training writes `model.dat` (the weights) plus a `model.dat.json` sidecar
 ([`StyleModelIO`](../src/TaikoMapper.Ml/Model/StyleModelIO.cs)) holding the architecture dimensions, the
-ticks-per-beat, the feature names, and the author→id map — everything inference needs to reconstruct
+ticks-per-beat, the feature names, the author→id map, the vocabulary size and the filler weight — everything inference needs to reconstruct
 and drive the model.
 
 > **Hardware note.** The default build is CPU `libtorch`, and at this model size CPU training is fine.
 > A GPU backend is a build-time switch (`-p:TorchBackend=cuda`) with `--device cuda` at run time —
 > NVIDIA via CUDA, or AMD on Linux via a ROCm-built libtorch (ROCm presents as the CUDA device type).
-> AMD/Intel on Windows can't run TorchSharp; see [docs/06 → Devices](06-cli.md#devices).
+> AMD on Windows trains through WSL2; see [docs/06 → Devices](06-cli.md#devices).

@@ -33,7 +33,7 @@ public sealed class StyleTrainer
         var dev = device ?? CPU;
         model.MoveTo(dev);
 
-        using var classWeights = ClassWeights(dataset, model.Vocab, dev);
+        using var classWeights = tensor(TaikoTokens.ClassWeights(model.Vocab, FillerWeight(dataset))).to(dev);
         var loss = nn.CrossEntropyLoss(weight: classWeights);
         var optimizer = optim.Adam(model.parameters(), lr: options.LearningRate);
 
@@ -120,34 +120,22 @@ public sealed class StyleTrainer
     }
 
     /// <summary>
-    /// Down-weights ONLY the dominant empty token; every placed token (hits, roll starts) keeps weight 1,
-    /// so the model reproduces their <i>natural</i> relative rates — finishers stay rare. (Inverse-
-    /// frequency over all classes instead up-weights the rarest token, i.e. finishers, into a flood.)
-    /// The empty-token weight balances placed-vs-empty so the map isn't all rests nor a wall of notes.
-    /// A roll's hold ticks are filler like empty ticks and get the same weight, so where a roll ends — a
-    /// hold against the empty tick after it — is learned at its natural odds.
+    /// The loss weight of an empty or hold tick (<see cref="TaikoTokens.ClassWeights"/>): the corpus's placed tokens per
+    /// filler tick, which balances placed against empty so the map is neither all rests nor a wall of notes, held
+    /// within [0.2, 1].
     /// </summary>
-    private static Tensor ClassWeights(TaikoDataset dataset, int vocab, Device dev)
+    public static float FillerWeight(TaikoDataset dataset)
     {
-        var counts = new double[vocab];
+        ArgumentNullException.ThrowIfNull(dataset);
+        long filler = 0, placed = 0;
         foreach (var window in dataset.Windows)
             foreach (var token in window.Tokens)
-                counts[token]++;
+                if (token == (int)TaikoToken.None || TaikoTokens.IsHold((TaikoToken)token))
+                    filler++;
+                else
+                    placed++;
 
-        var filler = counts[(int)TaikoToken.None];
-        for (var v = 0; v < vocab; v++)
-            if (TaikoTokens.IsHold((TaikoToken)v))
-                filler += counts[v];
-        var placed = counts.Sum() - filler;
-
-        var weights = new float[vocab];
-        Array.Fill(weights, 1.0f);
-        var fillerWeight = (float)Math.Clamp(placed / Math.Max(1.0, filler), 0.2, 1.0);
-        for (var v = 0; v < vocab; v++)
-            if (v == (int)TaikoToken.None || TaikoTokens.IsHold((TaikoToken)v))
-                weights[v] = fillerWeight;
-
-        return tensor(weights).to(dev);
+        return (float)Math.Clamp(placed / Math.Max(1.0, filler), 0.2, 1.0);
     }
 
     /// <summary>Counts correct predictions on placed target ticks (hits and roll starts — not empty or hold ticks), for a quick quality read.</summary>

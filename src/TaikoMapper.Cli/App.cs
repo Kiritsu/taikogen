@@ -285,7 +285,11 @@ internal static class App
         var model = new TaikoStyleModel(dataset.FeatureCount, dataset.AuthorCount, dModel, dHidden, layers, TaikoTokens.Count);
         var config = new ModelConfig(
             dataset.FeatureCount, dataset.TicksPerBeat, dModel, dHidden, layers,
-            new Dictionary<string, int>(dataset.Authors), MapFeatureExtractor.FeatureNames) { Vocab = TaikoTokens.Count };
+            new Dictionary<string, int>(dataset.Authors), MapFeatureExtractor.FeatureNames)
+        {
+            Vocab = TaikoTokens.Count,
+            FillerWeight = StyleTrainer.FillerWeight(dataset),
+        };
 
         Console.WriteLine($"training: {options.Epochs} epochs · batch {options.BatchSize} · {dataset.Windows.Count / options.BatchSize + 1} batches/epoch · device {deviceLabel} · checkpoints → {outPath} ...");
 

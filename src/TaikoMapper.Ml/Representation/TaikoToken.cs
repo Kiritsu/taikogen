@@ -101,4 +101,61 @@ public static class TaikoTokens
         }
         return allowed;
     }
+
+    /// <summary>
+    /// Each token's weight in training's loss ([<paramref name="vocab"/>]): <paramref name="fillerWeight"/> for no note and a
+    /// roll's hold, 1 for every placed token (hits, roll starts). Only the dominant filler is down-weighted, so placed
+    /// tokens keep their natural rates against each other and finishers stay rare (inverse frequency over every class
+    /// floods maps with the rarest token, finishers). A hold weighs as an empty tick, so where a roll ends is learned at
+    /// its natural odds. The model so learns placed tokens' odds against filler scaled up by 1 / <paramref name="fillerWeight"/>.
+    /// </summary>
+    public static float[] ClassWeights(int vocab, float fillerWeight)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(vocab, HitsOnly);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(fillerWeight);
+        var weights = new float[vocab];
+        for (var v = 0; v < vocab; v++)
+            weights[v] = v == (int)TaikoToken.None || IsHold((TaikoToken)v) ? fillerWeight : 1f;
+        return weights;
+    }
+
+    /// <summary>
+    /// How much rarer than the model's probability (training's class weights divided out) generation makes a drum roll
+    /// start. Measured with model-v4 on 32 songs at 2.5, 4.5 and 6★ (generic style, seed 1): undamped, maps started 1.91
+    /// drum rolls each, at every difficulty alike, where the human maps of the same songs started 0.66; damped ×0.35 they
+    /// started 0.46, and ×0.45 0.71. Our guess at the excess: notes are sharpened around the drum-roll draw, which leaves
+    /// more of the gaps a roll starts in than the model saw in training.
+    /// </summary>
+    public const float DrumRollDamping = 0.45f;
+
+    /// <summary>
+    /// Which tokens generation samples at the corpus's own rate, untouched by the temperature ([<paramref name="vocab"/>]):
+    /// the drum-roll starts. A drum roll could start on any of many ticks, each with a tiny probability, and a temperature
+    /// below 1 shrinks tiny probabilities far more than large ones: at the default 0.8, model-v4 started 0.26 drum rolls
+    /// a map where human maps of the same 32 songs had 0.66. Swells sit in clear gaps and keep a human rate when sharpened,
+    /// as do notes. Null when the vocabulary has no rolls. See <see cref="UnsharpenedWeights"/> for their rate.
+    /// </summary>
+    public static bool[]? Unsharpened(int vocab)
+    {
+        if (vocab <= HitsOnly)
+            return null;
+        if (vocab != Count)
+            throw new ArgumentOutOfRangeException(nameof(vocab), vocab, $"Expected {HitsOnly} or {Count} tokens.");
+
+        var unsharpened = new bool[vocab];
+        unsharpened[(int)TaikoToken.DrumRoll] = unsharpened[(int)TaikoToken.LargeDrumRoll] = true;
+        return unsharpened;
+    }
+
+    /// <summary>
+    /// What the <see cref="Unsharpened"/> draw divides each token's probability by ([<paramref name="vocab"/>]): training's
+    /// <see cref="ClassWeights"/>, to undo their skew, with drum-roll starts further damped by <see cref="DrumRollDamping"/>.
+    /// </summary>
+    public static float[] UnsharpenedWeights(int vocab, float fillerWeight)
+    {
+        var weights = ClassWeights(vocab, fillerWeight);
+        if (vocab > HitsOnly)
+            weights[(int)TaikoToken.DrumRoll] = weights[(int)TaikoToken.LargeDrumRoll] = 1f / DrumRollDamping;
+        return weights;
+    }
 }

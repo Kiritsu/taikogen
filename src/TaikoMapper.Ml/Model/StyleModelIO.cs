@@ -29,6 +29,56 @@ public sealed record ModelConfig(
     /// before it was saved don't say, and are 0.2: the floor, which any corpus at 48 ticks per beat falls to.
     /// </summary>
     public float FillerWeight { get; init; } = 0.2f;
+
+    /// <summary>
+    /// How much likelier than the model's own probability (training's class weights divided out) generation makes a
+    /// drum-roll start, by the difficulty's target stars. It is measured per model: at model-v4's rate, model-v5 started a
+    /// quarter as many drum rolls, though on human maps both put human-like odds on them. Configs that don't say get
+    /// model-v4's <see cref="TaikoTokens.DrumRollDamping"/>.
+    /// </summary>
+    public IReadOnlyList<RateAt> DrumRollRate { get; init; } = [new(0.0, TaikoTokens.DrumRollDamping)];
+
+    /// <summary>
+    /// How much likelier than the model's own probability generation makes a swell start, by target stars. Configs that
+    /// don't say get model-v4's <see cref="TaikoTokens.SwellBoost"/>.
+    /// </summary>
+    public IReadOnlyList<RateAt> SwellRate { get; init; } = [new(0.0, TaikoTokens.SwellBoost)];
+
+    /// <summary>
+    /// How much likelier generation makes a finisher (a big don or kat) than the temperature draw would, by target stars.
+    /// Configs that don't say leave finishers as drawn (1).
+    /// </summary>
+    public IReadOnlyList<RateAt> FinisherRate { get; init; } = [new(0.0, 1f)];
+}
+
+/// <summary>
+/// One point of a model's rate curve (<see cref="ModelConfig.DrumRollRate"/>, <see cref="ModelConfig.SwellRate"/>,
+/// <see cref="ModelConfig.FinisherRate"/>): for a difficulty targeting <paramref name="Stars"/>, generation scales the
+/// token's probability by <paramref name="Factor"/>.
+/// </summary>
+public sealed record RateAt(double Stars, float Factor)
+{
+    /// <summary>
+    /// A curve's factor at <paramref name="stars"/>: log-linear between its points, flat before the first and after the
+    /// last, so a curve of one point is that factor exactly, at any stars.
+    /// </summary>
+    public static float On(IReadOnlyList<RateAt> curve, double stars)
+    {
+        ArgumentNullException.ThrowIfNull(curve);
+        if (curve.Count == 0 || curve.Any(p => p is null || !double.IsFinite(p.Stars) || !(p.Factor > 0) || !float.IsFinite(p.Factor)))
+            throw new InvalidDataException("A rate curve needs at least one point, each with finite stars and a positive factor.");
+
+        var points = curve.OrderBy(p => p.Stars).ToArray();
+        if (stars <= points[0].Stars)
+            return points[0].Factor;
+        if (stars >= points[^1].Stars)
+            return points[^1].Factor;
+
+        var upper = Array.FindIndex(points, p => p.Stars > stars);
+        var (a, b) = (points[upper - 1], points[upper]);
+        var f = (stars - a.Stars) / (b.Stars - a.Stars);
+        return (float)Math.Exp(Math.Log(a.Factor) + f * (Math.Log(b.Factor) - Math.Log(a.Factor)));
+    }
 }
 
 /// <summary>Saves/loads a <see cref="TaikoStyleModel"/> as weights (<c>.dat</c>) plus a <c>.json</c> config sidecar.</summary>

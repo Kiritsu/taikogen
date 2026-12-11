@@ -124,7 +124,8 @@ public static class TaikoTokens
     /// start. Measured with model-v4 on 32 songs at 2.5, 4.5 and 6★ (generic style, seed 1): undamped, maps started 1.91
     /// drum rolls each, at every difficulty alike, where the human maps of the same songs started 0.66; damped ×0.35 they
     /// started 0.46, and ×0.45 0.71. Our guess at the excess: notes are sharpened around the drum-roll draw, which leaves
-    /// more of the gaps a roll starts in than the model saw in training.
+    /// more of the gaps a roll starts in than the model saw in training. Fitted to model-v4: a model's config can carry its
+    /// own (<see cref="Model.ModelConfig.DrumRollRate"/>), and this is the default for one that doesn't.
     /// </summary>
     public const float DrumRollDamping = 0.45f;
 
@@ -134,7 +135,8 @@ public static class TaikoTokens
     /// where the model would start one. Measured with model-v4 at 2.5, 4.5 and 6★ (generic style, seed 1): at the model's
     /// own rate, maps of 32 songs had 0.82 swells each and maps of 24 other songs 0.68, against 0.78 and 1.19 before swells
     /// were confined (human maps of the same songs: 1.95 and 2.36); ×1.7, 1.14 and 1.10, with no more of them where a human
-    /// maps notes.
+    /// maps notes. Fitted to model-v4: a model's config can carry its own (<see cref="Model.ModelConfig.SwellRate"/>), and
+    /// this is the default for one that doesn't.
     /// </summary>
     public const float SwellBoost = 1.7f;
 
@@ -163,17 +165,42 @@ public static class TaikoTokens
 
     /// <summary>
     /// What the <see cref="Unsharpened"/> draw divides each token's probability by ([<paramref name="vocab"/>]): training's
-    /// <see cref="ClassWeights"/>, to undo their skew, with drum-roll starts further damped by <see cref="DrumRollDamping"/>
-    /// and swell starts boosted by <see cref="SwellBoost"/>.
+    /// <see cref="ClassWeights"/>, to undo their skew, with drum-roll starts made <paramref name="drumRollRate"/> times and
+    /// swell starts <paramref name="swellRate"/> times as likely (model-v4's <see cref="DrumRollDamping"/> and
+    /// <see cref="SwellBoost"/> unless given).
     /// </summary>
-    public static float[] UnsharpenedWeights(int vocab, float fillerWeight)
+    public static float[] UnsharpenedWeights(int vocab, float fillerWeight, float drumRollRate = DrumRollDamping, float swellRate = SwellBoost)
     {
+        if (!(drumRollRate > 0) || !float.IsFinite(drumRollRate))
+            throw new ArgumentOutOfRangeException(nameof(drumRollRate), drumRollRate, "Must be a positive number.");
+        if (!(swellRate > 0) || !float.IsFinite(swellRate))
+            throw new ArgumentOutOfRangeException(nameof(swellRate), swellRate, "Must be a positive number.");
+
         var weights = ClassWeights(vocab, fillerWeight);
         if (vocab > HitsOnly)
         {
-            weights[(int)TaikoToken.DrumRoll] = weights[(int)TaikoToken.LargeDrumRoll] = 1f / DrumRollDamping;
-            weights[(int)TaikoToken.Swell] = 1f / SwellBoost;
+            weights[(int)TaikoToken.DrumRoll] = weights[(int)TaikoToken.LargeDrumRoll] = 1f / drumRollRate;
+            weights[(int)TaikoToken.Swell] = 1f / swellRate;
         }
         return weights;
+    }
+
+    /// <summary>
+    /// What the temperature draw multiplies each token's probability by ([<paramref name="vocab"/>]): finishers (a big don
+    /// or kat) by <paramref name="finisherRate"/>, every other token by 1. Null when <paramref name="finisherRate"/> is 1,
+    /// which leaves the draw as it is.
+    /// </summary>
+    public static float[]? SharpenedScales(int vocab, float finisherRate)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(vocab, HitsOnly);
+        if (!(finisherRate > 0) || !float.IsFinite(finisherRate))
+            throw new ArgumentOutOfRangeException(nameof(finisherRate), finisherRate, "Must be a positive number.");
+        if (finisherRate == 1f)
+            return null;
+
+        var scales = new float[vocab];
+        Array.Fill(scales, 1f);
+        scales[(int)TaikoToken.LargeDon] = scales[(int)TaikoToken.LargeKat] = finisherRate;
+        return scales;
     }
 }

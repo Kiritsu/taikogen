@@ -75,6 +75,25 @@ public class MapsetGenerationTests
     }
 
     [Test]
+    public void Each_difficulty_draws_finishers_at_its_models_rate_for_its_target()
+    {
+        var (model, config) = RandomModel(seed: 8);
+        var tuned = config with { FinisherRate = [new(2.0, 0.05f), new(4.0, 20f)] };
+        DifficultyRequest[] targets = [new(2.0), new(4.0)];
+
+        var plain = new StyleGenerator(FakeRating).GenerateMapset(_audio, model, config, -1, targets, new GenerationOptions(Seed: 2));
+        var rated = new StyleGenerator(FakeRating).GenerateMapset(_audio, model, tuned, -1, targets, new GenerationOptions(Seed: 2));
+
+        static double Finishers(GeneratedDifficulty d) => d.Chart.Notes.Count(n => n.IsFinisher) / (double)Math.Max(1, d.Chart.Notes.Count);
+        Assert.Multiple(() =>
+        {
+            Assert.That(Finishers(plain[0]), Is.GreaterThan(0.0));
+            Assert.That(Finishers(rated[0]), Is.LessThan(Finishers(plain[0])), "2★: ×0.05");
+            Assert.That(Finishers(rated[1]), Is.GreaterThan(Finishers(plain[1])), "4★: ×20");
+        });
+    }
+
+    [Test]
     public void Thins_the_easiest_output_when_the_model_cannot_go_low_enough()
     {
         var (model, config) = RandomModel(seed: 5, dense: true);

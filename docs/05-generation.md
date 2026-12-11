@@ -42,7 +42,8 @@ probabilities far more than large ones: at the default 0.8, drum rolls had all b
 0.66 in human maps of the same songs). The draw uses the model's probability with training's class weights divided
 back out, since the weighted loss taught it to overstate placed tokens 5× ([docs/04](04-model-and-training.md)),
 damped ×0.45: even so corrected, maps started rolls about three times as often as human maps, at every difficulty.
-Damped, 32 songs' generated maps started 0.71 drum rolls each, against 0.66 in their human maps.
+Damped, 32 songs' generated maps started 0.71 drum rolls each, against 0.66 in their human maps. That was model-v4;
+each model now carries its own rates ([below](#each-models-own-rates)).
 All sampling draws
 from a single **seeded** RNG, so a given `(audio, model, author, difficulty, temperature, seed)`
 reproduces the exact same map. The **style** is the chosen author's embedding, or the generic centroid
@@ -76,6 +77,43 @@ tuned on and on 24 others:
 
 With seed 2 on the 32 songs, 60% → 6%. What remains is mostly quiet passages that a human still maps: a soft rhythm
 and a rest look alike to onset strength.
+
+<a id="each-models-own-rates"></a>**Each model's own rates.** How many drum rolls, swells and finishers a model's maps
+get is not the same from one training run to the next, even on the same data. model-v5 was trained like model-v4, on
+the corpus rebuilt with the fixed MP3 decoder (the two datasets hold the same tokens to within 0.2%). On human maps it
+puts the same odds on a roll start as v4 (307 expected in 400 maps, against 316 there and 361 for v4). Yet at v4's
+rates its own maps started a third as many drum rolls as v4's, twice the swells, and 15% finishers at 2.5★.
+So the rates live in the model's `.json` sidecar
+([`ModelConfig`](../src/TaikoMapper.Ml/Model/StyleModelIO.cs)), as curves over the difficulty's target stars:
+
+- `DrumRollRate`: what the unsharpened draw multiplies a drum-roll start's probability by;
+- `SwellRate`: the same for a swell start;
+- `FinisherRate`: what the temperature draw multiplies a big don's or kat's probability by.
+
+Each curve is a list of `{"Stars": …, "Factor": …}` points, log-linear between them and flat beyond the first and the
+last. A sidecar without them gets model-v4's rates: ×0.45, ×1.7 and ×1, at every difficulty.
+
+To fit a model, generate the 32 songs at 2.5, 4.5 and 6★, then scale each factor by how far its rate lands from the
+human maps at that rating. The corpus's half-star bands around those ratings (15,969 maps) have finishers on 6.8%,
+4.95% and 3.85% of hits, 0.47, 0.62 and 0.65 drum rolls a map, and 1.08, 1.43 and 2.10 swells. Roll counts grow
+faster than their factor (about to the power 1.5, as the swells they crowd out give way), so step a roll factor by
+that power's root. Give each song its own seed, and average a few seed sets. With one seed for every song, every map
+reads the same random draws tick by tick, and most songs rest in the same place, at the start. One draw then decides
+roll or swell for nearly all of them: model-v4 went from 0.73 drum rolls and 1.29 swells a map at seed 1 to 1.35 and
+0.68 at seed 2.
+
+model-v5's fitted rates: drum rolls ×1.6, ×1.33 and ×1.19; swells ×1.2, ×1.2 and ×1.63; finishers ×0.53, ×0.8 and ×1.2
+(at 2.5, 4.5 and 6★). Measured on the 32 songs, generic style, song *k* of seed set *j* with seed 100·*j* + *k*, three
+sets (288 maps each, 2.5 / 4.5 / 6★):
+
+| | finishers | drum rolls per map | swells per map | mean \|stars − target\| |
+|---|---|---|---|---|
+| corpus human maps | 6.8% / 4.95% / 3.85% | 0.47 / 0.62 / 0.65 | 1.08 / 1.43 / 2.10 | |
+| model-v4 | 4.9% / 3.0% / 2.0% | 0.35 / 0.49 / 0.41 | 0.65 / 0.96 / 1.14 | 0.188 |
+| model-v5 at v4's rates | 15.3% / 6.9% / 3.1% | 0.12 / 0.14 / 0.15 | 1.62 / 2.00 / 2.20 | 0.176 |
+| model-v5, fitted | 6.9% / 5.0% / 4.1% | 0.56 / 0.61 / 0.55 | 1.09 / 1.47 / 2.20 | 0.171 |
+
+Between seed sets, model-v5's drum rolls still ranged from 0.48 to 0.74 a map.
 
 ## 5.3 Playability guards
 

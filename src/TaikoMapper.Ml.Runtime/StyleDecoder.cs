@@ -129,10 +129,15 @@ public sealed class StyleDecoder
     /// temperature, the masks and the weights — how much the model, given the song and the tokens so far, expected a
     /// rest there.
     /// </param>
+    /// <param name="scales">
+    /// Optional: what the temperature draw multiplies each token's probability by ([Vocab], all positive), after the
+    /// temperature and before renormalizing, so a token's rate there can be set apart from its sharpening. The
+    /// <paramref name="unsharpened"/> draw is left alone. Null multiplies nothing.
+    /// </param>
     public int[] Decode(
         IReadOnlyList<float[]> features, double temperature, int seed,
         bool[]? allowed = null, bool[]? unsharpened = null, float[]? weights = null,
-        IReadOnlyList<bool[]?>? allowedAt = null, float[]? restProbability = null)
+        IReadOnlyList<bool[]?>? allowedAt = null, float[]? restProbability = null, float[]? scales = null)
     {
         ArgumentNullException.ThrowIfNull(features);
         var vocab = _runtime.Vocab;
@@ -146,6 +151,8 @@ public sealed class StyleDecoder
             throw new ArgumentException($"Expected one row per tick ({features.Count}), each null or one flag per token ({vocab}).", nameof(allowedAt));
         if (restProbability is not null && restProbability.Length != features.Count)
             throw new ArgumentException($"Expected room for one probability per tick ({features.Count}).", nameof(restProbability));
+        if (scales is not null && (scales.Length != vocab || scales.Any(s => !(s > 0) || !float.IsFinite(s))))
+            throw new ArgumentException($"Expected one positive scale per token ({vocab}).", nameof(scales));
         Reset();
 
         Span<float> logWeights = stackalloc float[vocab];
@@ -154,6 +161,11 @@ public sealed class StyleDecoder
 
         var rng = new Random(seed);
         var temp = (float)Math.Max(temperature, 1e-3);
+
+        // p^(1/T)·s = exp((logit + T·ln s) / T): a scale is an offset on the logit before the temperature divides it.
+        Span<float> scaleOffsets = scales is null ? [] : stackalloc float[vocab];
+        for (var i = 0; i < scaleOffsets.Length; i++)
+            scaleOffsets[i] = temp * MathF.Log(scales![i]);
         Span<float> logits = stackalloc float[vocab];
         Span<float> probs = stackalloc float[vocab];
 
@@ -174,21 +186,24 @@ public sealed class StyleDecoder
             var r = rng.NextDouble();
             if (unsharpened is null)
             {
+                Offset(logits, scaleOffsets);
                 Softmax(logits, temp, probs);
                 previous = tokens[t] = Sample(probs, r);
             }
             else
-                previous = tokens[t] = SampleSplit(logits, temp, unsharpened, logWeights, probs, r);
+                previous = tokens[t] = SampleSplit(logits, temp, unsharpened, logWeights, scaleOffsets, probs, r);
         }
         return tokens;
     }
 
     /// <summary>
     /// Samples with <paramref name="r"/>: the <paramref name="unsharpened"/> tokens at their own probability with the
-    /// weights divided out, the rest at <paramref name="temperature"/> in what is left. Overwrites <paramref name="logits"/>.
+    /// weights divided out, the rest at <paramref name="temperature"/> in what is left, shifted by
+    /// <paramref name="scaleOffsets"/> (none if empty). Overwrites <paramref name="logits"/>.
     /// </summary>
     private static int SampleSplit(
-        Span<float> logits, float temperature, ReadOnlySpan<bool> unsharpened, ReadOnlySpan<float> logWeights, Span<float> probs, double r)
+        Span<float> logits, float temperature, ReadOnlySpan<bool> unsharpened, ReadOnlySpan<float> logWeights,
+        ReadOnlySpan<float> scaleOffsets, Span<float> probs, double r)
     {
         for (var i = 0; i < logits.Length; i++)
             probs[i] = logits[i] - logWeights[i]; // p ∝ p_model / weight
@@ -214,8 +229,16 @@ public sealed class StyleDecoder
         for (var i = 0; i < logits.Length; i++)
             if (unsharpened[i])
                 logits[i] = float.NegativeInfinity;
+        Offset(logits, scaleOffsets);
         Softmax(logits, temperature, probs);
         return Sample(probs, (r - mass) / (1.0 - mass));
+    }
+
+    /// <summary>Adds <paramref name="offsets"/> to <paramref name="logits"/>; empty offsets leave them untouched.</summary>
+    private static void Offset(Span<float> logits, ReadOnlySpan<float> offsets)
+    {
+        for (var i = 0; i < offsets.Length; i++)
+            logits[i] += offsets[i];
     }
 
     /// <summary>Whether some token not masked out yet is also in <paramref name="allowed"/>.</summary>

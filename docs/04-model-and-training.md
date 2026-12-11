@@ -91,7 +91,9 @@ in ordinary RAM.
 Training writes `model.dat` (the weights) plus a `model.dat.json` sidecar
 ([`StyleModelIO`](../src/TaikoMapper.Ml/Model/StyleModelIO.cs)) holding the architecture dimensions, the
 ticks-per-beat, the feature names, the author→id map, the vocabulary size and the filler weight — everything inference needs to reconstruct
-and drive the model.
+and drive the model. It also holds how often generation draws the model's drum rolls, swells and finishers, which
+differs from one training run to the next: training writes model-v4's rates, to be fitted for each new model
+([docs/05 → Each model's own rates](05-generation.md#each-models-own-rates)).
 
 > **Hardware note.** The default build is CPU `libtorch`, and at this model size CPU training is fine.
 > A GPU backend is a build-time switch (`-p:TorchBackend=cuda`) with `--device cuda` at run time —

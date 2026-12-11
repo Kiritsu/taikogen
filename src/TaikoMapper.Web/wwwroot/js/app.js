@@ -306,7 +306,8 @@
             const row = job.rows[index];
             if (!row) return;
             row.querySelector('.name').textContent = difficulty.name;
-            row.querySelector('.now').textContent = stars(difficulty.starRating) + (difficulty.thinned ? ' · thinned' : '');
+            const settings = difficulty.overallDifficulty != null ? ` · OD ${difficulty.overallDifficulty} · HP ${difficulty.drainRate}` : '';
+            row.querySelector('.now').textContent = stars(difficulty.starRating) + settings + (difficulty.thinned ? ' · thinned' : '');
             row.querySelector('.notes').textContent = difficulty.notes;
             row.classList.add('done');
         });

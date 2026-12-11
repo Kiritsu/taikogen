@@ -56,6 +56,22 @@ public class MapsetGenerationTests
     }
 
     [Test]
+    public void Each_difficulty_gets_the_settings_of_its_target()
+    {
+        var (model, config) = RandomModel(seed: 1);
+
+        var set = new StyleGenerator(FakeRating).GenerateMapset(
+            _audio, model, config, -1, [new DifficultyRequest(1.5), new DifficultyRequest(6.0)], new GenerationOptions(Seed: 3));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(set[0].Settings, Is.EqualTo(SettingsByStars.For(1.5)));
+            Assert.That(set[1].Settings, Is.EqualTo(SettingsByStars.For(6.0)));
+            Assert.That(set[1].Settings!.OverallDifficulty, Is.GreaterThan(set[0].Settings!.OverallDifficulty));
+        });
+    }
+
+    [Test]
     public void Decodes_and_rates_each_attempt_once_per_mapset()
     {
         var (model, config) = RandomModel(seed: 4);

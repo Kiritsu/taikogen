@@ -53,6 +53,20 @@ public class MapsetPackagerTests
     }
 
     [Test]
+    public void Each_difficulty_is_written_with_its_own_settings()
+    {
+        using var zip = Package([new("Futsuu", Chart(120, 520), new DifficultySettings(4.0, 7.0, 1.4)), new("Oni", Chart(120, 320, 520))]);
+        var futsuu = Decode(zip.Entries.Single(e => e.Name.EndsWith("[Futsuu].osu", StringComparison.Ordinal)));
+        var oni = Decode(zip.Entries.Single(e => e.Name.EndsWith("[Oni].osu", StringComparison.Ordinal)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((futsuu.Difficulty.OverallDifficulty, futsuu.Difficulty.DrainRate), Is.EqualTo((4.0f, 7.0f)));
+            Assert.That((oni.Difficulty.OverallDifficulty, oni.Difficulty.DrainRate), Is.EqualTo((5.0f, 5.0f)), "none given: osu!'s defaults");
+        });
+    }
+
+    [Test]
     public void Every_difficulty_carries_the_metadata_the_audio_and_the_same_timing()
     {
         using var zip = Package([new("Futsuu", Chart(120, 520)), new("Oni", Chart(120, 320, 520))]);

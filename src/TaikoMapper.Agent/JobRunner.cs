@@ -102,18 +102,19 @@ public sealed class JobRunner(HttpClient http, Action<string> log)
             report(new JobProgress(assignment.JobId, JobStage.Packaging));
             var oszPath = Path.Combine(folder, "mapset.osz");
             var metadata = new MapsetMetadata(request.Title, request.Artist, request.Creator, request.Source, request.Tags);
-            MapsetPackager.Write(oszPath, audioPath, metadata, [.. results.Select(r => new MapsetDifficulty(r.Name, r.Chart))]);
+            MapsetPackager.Write(oszPath, audioPath, metadata, [.. results.Select(r => new MapsetDifficulty(r.Name, r.Chart, r.Settings))]);
 
             report(new JobProgress(assignment.JobId, JobStage.Uploading));
             await UploadAsync(Protocol.Routes.JobUpload(assignment.JobId), oszPath, "application/x-osu-beatmap-archive", cancellationToken);
 
             foreach (var r in results)
-                log($"  {r.Name,-14} {r.TargetStars,5:F2}★ → {r.StarRating,5:F2}★  {r.Chart.NoteCount,5} notes{(r.IsThinned ? "  (thinned)" : "")}");
+                log($"  {r.Name,-14} {r.TargetStars,5:F2}★ → {r.StarRating,5:F2}★  {r.Chart.NoteCount,5} notes{Settings(r)}{(r.IsThinned ? "  (thinned)" : "")}");
 
             var kept = keepIn is null ? null : KeepCopy(oszPath, keepIn, request);
             var result = new JobResult(
                 assignment.JobId,
-                [.. results.Select(r => new DifficultyResult(r.Name, r.TargetStars, r.StarRating, r.Chart.NoteCount, r.IsThinned))],
+                [.. results.Select(r => new DifficultyResult(
+                    r.Name, r.TargetStars, r.StarRating, r.Chart.NoteCount, r.IsThinned, r.Settings?.OverallDifficulty, r.Settings?.DrainRate))],
                 clock.Elapsed.TotalSeconds);
             return new JobOutcome(result, kept);
         }
@@ -124,6 +125,9 @@ public sealed class JobRunner(HttpClient http, Action<string> log)
     }
 
     /// <summary>Checks the job's id and song format, and makes the job's temporary folder.</summary>
+    private static string Settings(GeneratedDifficulty difficulty) =>
+        difficulty.Settings is { } s ? FormattableString.Invariant($"  OD {s.OverallDifficulty:0.#} HP {s.DrainRate:0.#}") : string.Empty;
+
     private static string JobFolder(string jobId, string audioExtension)
     {
         // The id names a folder that is deleted afterwards: only the site's own format (32 hex digits) is accepted.

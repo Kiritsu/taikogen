@@ -249,6 +249,28 @@ which builds an osu! `Beatmap`: one uninherited timing point per timing segment,
 a `DrumRoll` or `Swell` per roll, and the mapset's metadata (title, artist, creator, source, tags). Color and finisher-size are encoded the
 way osu!'s taiko ruleset reads them (via the hit's sample flags), so the map imports correctly.
 
+**Difficulty settings.** Each difficulty is written with the OD ("Accuracy"), HP drain and slider multiplier (the base
+scroll speed) human maps of its target rating have
+([`SettingsByStars`](../src/TaikoMapper.Ml/Inference/SettingsByStars.cs),
+[`DifficultySettings`](../src/TaikoMapper.Beatmap/Conversion/DifficultySettings.cs)), where they used to keep osu!'s
+defaults (OD 5, HP 5, 1.4) at every rating. The curves are fitted on the corpus's 15,974 taiko maps rated by the pinned
+calculator: the median and mean of each half star, smoothed and made monotonic, then rounded to halves as human maps
+have them (74% of their ODs are whole, 20% halves):
+
+| stars | 1 | 1.5 | 2.5 | 3.6 | 4.8 | 6 | 7 | 8 | 9 | 10 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| OD | 3 | 3.5 | 4 | 5 | 6 | 6.5 | 7 | 7.5 | 8 | 9 |
+| HP | 8 | 8 | 7 | 6 | 6 | 6 | 5.5 | 5 | 4.5 | 4 |
+
+The slider multiplier stays 1.4: 89% of the corpus uses it, and with one scroll speed throughout the rating doesn't
+depend on it. Per-author offsets were tried: fitted on 80% of the sets, they moved the error on the other 20% from
+0.373 to 0.371 for OD and 0.678 to 0.65 for HP, too little for a table per model (a map's creator is its set's host, so
+guest difficulties blur them). The star rating moves with OD only, and a little (on the corpus: +0.007 stars on average
+at OD 7, +0.02 at OD 8, +0.04 at OD 9, at most +0.27 on a 10.5-star map; HP never; on model-v5's maps of six songs:
++0.000 at 2.5 stars, +0.002 at 4.8, +0.019 at 7, +0.055 at 9, at most +0.13), so every attempt of the difficulty
+search (5.4) is rated with its settings and the target is met as written. The site shows each finished
+difficulty's OD and HP.
+
 [`MapsetPackager`](../src/TaikoMapper.Beatmap/IO/MapsetPackager.cs) serializes every difficulty with the
 osu! library's own encoder and zips them with the audio into one **`.osz`** — the audio as `audio.<ext>`,
 each difficulty as `Artist - Title (Creator) [Difficulty].osu` — which imports straight into osu!lazer.

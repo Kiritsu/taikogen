@@ -335,9 +335,9 @@ internal static class App
         var results = new StyleGenerator().GenerateMapset(audioPath, model, config, authorId, difficulties, options, ReportProgress);
 
         if (outPath.EndsWith(".osz", StringComparison.OrdinalIgnoreCase))
-            MapsetPackager.Write(outPath, audioPath, metadata, [.. results.Select(r => new MapsetDifficulty(r.Name, r.Chart))]);
+            MapsetPackager.Write(outPath, audioPath, metadata, [.. results.Select(r => new MapsetDifficulty(r.Name, r.Chart, r.Settings))]);
         else
-            BeatmapIo.Save(TaikoBeatmapBuilder.Build(results[0].Chart, metadata, Path.GetFileName(audioPath), results[0].Name), outPath);
+            BeatmapIo.Save(TaikoBeatmapBuilder.Build(results[0].Chart, metadata, Path.GetFileName(audioPath), results[0].Name, results[0].Settings), outPath);
 
         Console.WriteLine($"Generated: {outPath}  ({results.Count} difficult{(results.Count == 1 ? "y" : "ies")}, {clock.Elapsed.TotalSeconds:F1} s)");
         Console.WriteLine($"  {metadata.Artist} - {metadata.Title} (by {metadata.Creator}) · style {authorName ?? "generic (all authors averaged)"} · temp {options.Temperature:F2} · dynamics {options.Dynamics:F2} · seed {options.Seed}");
@@ -350,7 +350,8 @@ internal static class App
                     r.MinGapMs > 0 ? $"notes ≥{r.MinGapMs:F0} ms apart" : null,
                     r.MaxNotes is { } budget ? $"strongest {budget} kept" : null,
                 }.Where(part => part is not null));
-            Console.WriteLine($"  {r.Name,-14} target {r.TargetStars,5:F2}★  achieved {r.StarRating,5:F2}★  {r.Chart.NoteCount,5} notes ({r.Chart.NotesPerSecond:F1}/s)  {ColorBreakdown(r.Chart)}{thinned}");
+            var settings = r.Settings is { } s ? FormattableString.Invariant($"  OD {s.OverallDifficulty:0.#} HP {s.DrainRate:0.#}") : string.Empty;
+            Console.WriteLine($"  {r.Name,-14} target {r.TargetStars,5:F2}★  achieved {r.StarRating,5:F2}★  {r.Chart.NoteCount,5} notes ({r.Chart.NotesPerSecond:F1}/s)  {ColorBreakdown(r.Chart)}{settings}{thinned}");
         }
         return 0;
     }

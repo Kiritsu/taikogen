@@ -4,8 +4,8 @@ using TaikoMapper.Domain.Chart;
 
 namespace TaikoMapper.Beatmap.IO;
 
-/// <summary>One difficulty of a mapset: its name and its chart.</summary>
-public sealed record MapsetDifficulty(string Name, TaikoChart Chart);
+/// <summary>One difficulty of a mapset: its name, its chart and its OD, HP and slider multiplier (null: osu!'s defaults).</summary>
+public sealed record MapsetDifficulty(string Name, TaikoChart Chart, DifficultySettings? Settings = null);
 
 /// <summary>
 /// Writes a mapset as an <c>.osz</c> — the zip osu!lazer imports directly: the song's audio plus one
@@ -49,7 +49,7 @@ public static class MapsetPackager
 
         for (var i = 0; i < difficulties.Count; i++)
         {
-            var beatmap = TaikoBeatmapBuilder.Build(difficulties[i].Chart, metadata, audioFileName, difficulties[i].Name);
+            var beatmap = TaikoBeatmapBuilder.Build(difficulties[i].Chart, metadata, audioFileName, difficulties[i].Name, difficulties[i].Settings);
             using var writer = new StreamWriter(zip.CreateEntry(fileNames[i]).Open());
             writer.Write(BeatmapIo.Encode(beatmap));
         }

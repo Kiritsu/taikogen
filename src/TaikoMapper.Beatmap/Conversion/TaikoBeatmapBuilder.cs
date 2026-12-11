@@ -23,24 +23,32 @@ namespace TaikoMapper.Beatmap.Conversion;
 /// </remarks>
 public static class TaikoBeatmapBuilder
 {
-    public static OsuBeatmap Build(TaikoChart chart, string? title = null, string? audioFilename = null, string? version = null) =>
-        Build(chart, new MapsetMetadata(title ?? "Generated", "TaikoMapper", "TaikoMapper"), audioFilename, version);
+    public static OsuBeatmap Build(TaikoChart chart, string? title = null, string? audioFilename = null, string? version = null, DifficultySettings? settings = null) =>
+        Build(chart, new MapsetMetadata(title ?? "Generated", "TaikoMapper", "TaikoMapper"), audioFilename, version, settings);
 
     /// <param name="chart">The notes and timing.</param>
     /// <param name="metadata">Song and mapset metadata (title, artist, creator…).</param>
     /// <param name="audioFilename">The audio file's name inside the mapset (the .osu's <c>AudioFilename</c>).</param>
     /// <param name="version">The difficulty name.</param>
-    public static OsuBeatmap Build(TaikoChart chart, MapsetMetadata metadata, string? audioFilename, string? version)
+    /// <param name="settings">OD, HP and slider multiplier; null is osu!'s defaults (<see cref="DifficultySettings.Default"/>).</param>
+    public static OsuBeatmap Build(TaikoChart chart, MapsetMetadata metadata, string? audioFilename, string? version, DifficultySettings? settings = null)
     {
         ArgumentNullException.ThrowIfNull(chart);
         ArgumentNullException.ThrowIfNull(metadata);
+        settings ??= DifficultySettings.Default;
+        settings.Validate();
 
         var beatmap = new OsuBeatmap
         {
             BeatmapInfo = new BeatmapInfo
             {
                 Ruleset = new TaikoRuleset().RulesetInfo,
-                Difficulty = new BeatmapDifficulty(),
+                Difficulty = new BeatmapDifficulty
+                {
+                    OverallDifficulty = (float)settings.OverallDifficulty,
+                    DrainRate = (float)settings.DrainRate,
+                    SliderMultiplier = settings.SliderMultiplier,
+                },
                 DifficultyName = version ?? "Auto",
                 Metadata = new BeatmapMetadata
                 {

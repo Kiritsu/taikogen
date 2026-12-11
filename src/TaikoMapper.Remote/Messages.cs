@@ -93,7 +93,16 @@ public sealed record JobProgress(
 
 /// <summary>One finished difficulty.</summary>
 /// <param name="Thinned">Notes were removed from the model's easiest output to reach an easy target.</param>
-public sealed record DifficultyResult(string Name, double TargetStars, double StarRating, int Notes, bool Thinned);
+/// <param name="OverallDifficulty">The OD it is written with (older agents: null, osu!'s default 5).</param>
+/// <param name="DrainRate">The HP drain it is written with (older agents: null, osu!'s default 5).</param>
+public sealed record DifficultyResult(
+    string Name,
+    double TargetStars,
+    double StarRating,
+    int Notes,
+    bool Thinned,
+    double? OverallDifficulty = null,
+    double? DrainRate = null);
 
 /// <summary>A finished job: what each difficulty came out as (none for an analysis), and how long it took on the agent.</summary>
 public sealed record JobResult(string JobId, IReadOnlyList<DifficultyResult> Difficulties, double Seconds);

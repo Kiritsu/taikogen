@@ -34,14 +34,19 @@ public sealed class StyleGenerator
 
     private static readonly int OnsetStrengthIndex = Array.IndexOf(MapFeatureExtractor.FeatureNames, "onset_strength");
 
-    private readonly Func<TaikoChart, double> _rate;
+    private readonly Func<TaikoChart, DifficultySettings, double> _rate;
     private readonly PlayabilityGuard _guard;
 
-    /// <param name="rate">Chart → star rating. Defaults to the official calculator; tests inject a cheap function.</param>
+    /// <param name="rate">
+    /// Chart → star rating. Defaults to the official calculator, on the chart written with its difficulty's settings
+    /// (<see cref="SettingsByStars"/>); tests inject a cheap function.
+    /// </param>
     /// <param name="guard">Post-decode playability net (rate cap + mono-streak cap). Defaults applied if null.</param>
     public StyleGenerator(Func<TaikoChart, double>? rate = null, PlayabilityGuard? guard = null)
     {
-        _rate = rate ?? (chart => TaikoDifficulty.StarRating(TaikoBeatmapBuilder.Build(chart)));
+        _rate = rate is null
+            ? (chart, settings) => TaikoDifficulty.StarRating(TaikoBeatmapBuilder.Build(chart, settings: settings))
+            : (chart, _) => rate(chart);
         _guard = guard ?? new PlayabilityGuard();
     }
 
@@ -88,13 +93,13 @@ public sealed class StyleGenerator
 
         // Same conditioning + token rates + thinning + stream limits + seed ⇒ same chart. Every search starts at 0.5,
         // 0.25…, so difficulties repeat each other's attempts (those with the same rates): decode each conditioning and
-        // rate each variant once.
+        // rate each variant once (at each OD: it enters the rating).
         var decoded = new Dictionary<(double Conditioning, TokenRates Rates), (TaikoToken[] Tokens, float[] RestProbability)>();
-        var rated = new Dictionary<(double Conditioning, TokenRates Rates, double MinGapMs, int MaxNotes, StreamLimits Limits), (TaikoChart Chart, double Stars)>();
+        var rated = new Dictionary<(double Conditioning, TokenRates Rates, double MinGapMs, int MaxNotes, StreamLimits Limits, DifficultySettings Settings), (TaikoChart Chart, double Stars)>();
 
-        (TaikoChart Chart, double Stars) Rate(double conditioning, TokenRates rates, double minGapMs, int maxNotes, StreamLimits limits)
+        (TaikoChart Chart, double Stars) Rate(double conditioning, TokenRates rates, double minGapMs, int maxNotes, StreamLimits limits, DifficultySettings settings)
         {
-            if (rated.TryGetValue((conditioning, rates, minGapMs, maxNotes, limits), out var known))
+            if (rated.TryGetValue((conditioning, rates, minGapMs, maxNotes, limits, settings), out var known))
                 return known;
             if (!decoded.TryGetValue((conditioning, rates), out var decode))
             {
@@ -117,7 +122,7 @@ public sealed class StyleGenerator
                 final = _guard.Apply(broken, song.TickTimesMs);
             }
             var chart = ToChart(song, authorName, final);
-            return rated[(conditioning, rates, minGapMs, maxNotes, limits)] = (chart, _rate(chart));
+            return rated[(conditioning, rates, minGapMs, maxNotes, limits, settings)] = (chart, _rate(chart, settings));
         }
 
         var results = new GeneratedDifficulty[count];
@@ -128,9 +133,10 @@ public sealed class StyleGenerator
             var tolerance = options.Tolerance;
             var limits = options.BreakStreams ? StreamLimits.For(target) : StreamLimits.None;
             var rates = TokenRates.For(config, target);
+            var settings = SettingsByStars.For(target);
             if (song.IsEmpty)
             {
-                results[index] = new GeneratedDifficulty(names[index], target, song.EmptyChart, 0.0, 0.0, 0);
+                results[index] = new GeneratedDifficulty(names[index], target, song.EmptyChart, 0.0, 0.0, 0, Settings: settings);
                 progress?.Invoke(new GenerationProgress(GenerationStage.DifficultyDone, index, count, names[index], 0, 0.0));
                 continue;
             }
@@ -139,7 +145,7 @@ public sealed class StyleGenerator
             double Try(double conditioning, double minGapMs, int maxNotes = int.MaxValue)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var stars = Rate(conditioning, rates, minGapMs, maxNotes, limits).Stars;
+                var stars = Rate(conditioning, rates, minGapMs, maxNotes, limits, settings).Stars;
                 progress?.Invoke(new GenerationProgress(GenerationStage.Attempt, index, count, names[index], ++attempt, stars));
                 return stars;
             }
@@ -171,7 +177,7 @@ public sealed class StyleGenerator
                     if (Math.Abs(best.Stars - target) > tolerance)
                     {
                         var gapTries = rated
-                            .Where(kv => kv.Key.Conditioning == 0.0 && kv.Key.Rates == rates && kv.Key.MaxNotes == int.MaxValue && kv.Key.Limits == limits)
+                            .Where(kv => kv.Key.Conditioning == 0.0 && kv.Key.Rates == rates && kv.Key.MaxNotes == int.MaxValue && kv.Key.Limits == limits && kv.Key.Settings == settings)
                             .Select(kv => (kv.Key.MinGapMs, kv.Value.Stars, Notes: kv.Value.Chart.NoteCount))
                             .ToList();
                         var denser = gapTries.Where(t => t.Stars > target).MinBy(t => t.Stars);
@@ -186,10 +192,10 @@ public sealed class StyleGenerator
                 }
             }
 
-            var chosen = rated[(best.Conditioning, rates, best.MinGapMs, best.MaxNotes, limits)].Chart;
+            var chosen = rated[(best.Conditioning, rates, best.MinGapMs, best.MaxNotes, limits, settings)].Chart;
             results[index] = new GeneratedDifficulty(
                 names[index], target, chosen, best.Stars, best.Conditioning, best.Iteration,
-                best.MinGapMs, best.MaxNotes == int.MaxValue ? null : best.MaxNotes);
+                best.MinGapMs, best.MaxNotes == int.MaxValue ? null : best.MaxNotes, settings);
             progress?.Invoke(new GenerationProgress(GenerationStage.DifficultyDone, index, count, names[index], best.Iteration, best.Stars));
         }
 

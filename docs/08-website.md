@@ -136,10 +136,16 @@ its timing; its beats against the grid's nearest (the tempo, or how it relates �
 they are, the median, and how many within 20 ms, as `timing-eval` counts them; most of them between ours, half a beat
 off); its notes against the onsets (how many have one within 25 ms, and how late the onsets are heard against the
 notes: osu!'s timeline against the analysis's, a check on the browser's decoding too); and the song file it plays,
-when that isn't the one analysed. A lane under the onsets draws its own bars and beats in orange over the grid, and
-**Try its timing** makes its timing points the timing tried — one with several tempos can be looked at but not
+when that isn't the one analysed. A lane under the onsets draws its own bars and beats in orange over the grid and its
+notes as osu!taiko does (red dons, blue kats, big ones bigger, drum rolls yellow and swells orange over their length);
+pointing at a note says what it is and how far the nearest onset is; **Map hits** plays them with the song as drums (a
+falling thump for a don, a rim click for a kat, louder when big, a roll's ticks every quarter beat), with a volume of
+their own. **Try its timing** makes its timing points the timing tried — one with several tempos can be looked at but not
 analysed or generated with, as timing set by hand is one tempo. An agent without `maps` in its features is told to
-update, and the song analysed alone.
+update, and the song analysed alone. The Generate page's **See it on the analysis page**, once a mapset is done,
+fetches its `.osz` and hands it over the same way as a song the other way (`handoff.js`, `/analyze?from=generate`):
+the mapset generated, its song analysed and its difficulties drawn over what the mapper heard. A song chosen before the
+PC is connected is analysed once it is.
 
 ## 8.4 The agent your friends run
 

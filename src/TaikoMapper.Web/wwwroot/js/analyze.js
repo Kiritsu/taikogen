@@ -72,6 +72,10 @@
             line.append('Your PC isn\'t connected: start the agent on it (set it up on the ', link('/', 'Generate page'), ').');
             line.className = 'status warn';
         }
+        if (waiting && song && !busy && canAnalyse()) {
+            waiting = false;
+            analyse();
+        }
         updateAnalyse();
         renderMaps();
     }
@@ -90,6 +94,7 @@
     let maps = [];        // beatmaps to compare the analysis with, sent with the song: { name, file } each
     let mapsFrom = null;  // the beatmap set (.osz) they came from, if they did
     let busy = false;
+    let waiting = false;  // a song chosen before the PC was connected: analysed when it is
     let pending = null;   // the analysis waited for: { id, request, mapNames }
     let early = [];       // hub messages that came before the upload's answer said which analysis is ours
 
@@ -137,7 +142,8 @@
         renderMaps();
         if (!song)
             return setStage('Now choose the song these maps play.');
-        if (canAnalyse())
+        waiting = !canAnalyse();
+        if (!waiting)
             analyse();
         updateAnalyse();
     }
@@ -819,8 +825,8 @@
     let mapIndex = -1; // the one compared with (its index among those sent), or -1
 
     function prepareMap(m, name) {
-        const notes = (m.notes || []).map((n) => ({ time: n.timeMs, kat: n.kat, big: n.big }));
-        const rolls = (m.rolls || []).map((r) => ({ start: r.startMs, end: r.endMs, swell: r.swell, big: r.big }));
+        const notes = (m.notes || []).map((n) => ({ time: n.timeMs, kat: n.kat, big: n.big })).sort((a, b) => a.time - b.time);
+        const rolls = (m.rolls || []).map((r) => ({ start: r.startMs, end: r.endMs, swell: r.swell, big: r.big })).sort((a, b) => a.start - b.start);
         return {
             index: m.index,
             name,
@@ -1316,10 +1322,11 @@
     // Lanes of the timeline, top to bottom ([top, bottom] each), laid out for what there is to show.
     let lanes = {};
     let fine = [0, 0]; // where the beat's subdivisions are drawn: down through the lanes of single hits
-    const laneSizes = { ruler: 20, spectrum: 100, strength: 90, onsets: 84, map: 72, timing: 112 };
+    const laneSizes = { ruler: 20, spectrum: 100, strength: 90, onsets: 84, map: 60, timing: 112 };
 
     function layout() {
         const order = ['ruler', 'spectrum', 'strength', 'onsets', ...(currentMap() ? ['map'] : []), 'timing'];
+        $('map-mix').hidden = !currentMap();
         lanes = {};
         let y = 0;
         for (const name of order) {
@@ -1364,7 +1371,7 @@
             ['spectrum (low → high)', lanes.spectrum],
             ['onset strength', lanes.strength],
             ['onsets, on their tick', lanes.onsets],
-            ...(lanes.map ? [[`map: ${currentMap().label}, its own beats in orange`, lanes.map]] : []),
+            ...(lanes.map ? [[`map: ${currentMap().label} — its notes, and its own beats in orange`, lanes.map]] : []),
             ['timing: onsets against the quarter beats (late ↑ early ↓)', lanes.timing],
         ];
         for (const [name, [top]] of names) {
@@ -1695,6 +1702,54 @@
                 g.fillText(`${+s.bpm.toFixed(2)} BPM`, x(s.start) + 4, bottom - 4);
             }
         });
+
+        // Its notes as osu!taiko draws them: red dons, blue kats, the big ones bigger; drum rolls yellow, swells
+        // orange, as bars over their length. Zoomed far out they thin to ticks.
+        const mid = top + (bottom - top) * 0.42;
+        const beat = map.segments[0].beat;
+        const r = Math.max(1.5, Math.min(7, (beat * pps) / 5));
+        for (const roll of map.rolls) {
+            if (roll.end < view.start || roll.start > end)
+                continue;
+            const a = x(roll.start);
+            const b = Math.max(a + 2, x(roll.end));
+            const half = roll.big ? r * 1.4 : r;
+            g.globalAlpha = 0.85;
+            g.fillStyle = roll.swell ? colors.warn : '#e8b80e';
+            g.fillRect(a, mid - half, b - a, half * 2);
+            g.globalAlpha = 1;
+        }
+        const notes = map.notes;
+        const slack = (8 * view.span) / Math.max(1, w);
+        for (let i = firstFrom(notes, view.start - slack, 'time'); i < notes.length && notes[i].time <= end + slack; i++) {
+            const n = notes[i];
+            g.fillStyle = n.kat ? colors.kat : colors.accent;
+            const radius = n.big ? r * 1.45 : r;
+            if (radius <= 2) {
+                g.fillRect(x(n.time) - 0.5, mid - radius * 2, 1, radius * 4);
+                continue;
+            }
+            g.beginPath();
+            g.arc(x(n.time), mid, radius, 0, Math.PI * 2);
+            g.fill();
+            if (radius >= 4) {
+                g.strokeStyle = colors.card;
+                g.lineWidth = 1;
+                g.stroke();
+            }
+        }
+    }
+
+    function nearestMapNote(ms, withinMs) {
+        const notes = currentMap()?.notes;
+        if (!notes?.length)
+            return null;
+        const i = firstFrom(notes, ms, 'time');
+        let best = null;
+        for (const n of [notes[i - 1], notes[i]])
+            if (n && Math.abs(n.time - ms) <= withinMs && (best === null || Math.abs(n.time - ms) < Math.abs(best.time - ms)))
+                best = n;
+        return best;
     }
 
     function nearestOnset(ms, withinMs) {
@@ -1726,6 +1781,12 @@
                 parts.push(onset.onTick
                     ? `onset on ${divisorName[onset.divisor]}, strength ${Math.round(onset.strength * 100)}%, heard ${late}`
                     : `onset off the grid (heard ${late} for its nearest ${divisorName[onset.divisor]} tick), strength ${Math.round(onset.strength * 100)}%`);
+            }
+            const note = nearestMapNote(ms, 8 * view.span / Math.max(1, timeline.clientWidth));
+            if (note) {
+                const heard = nearestOnset(note.time, matchMs);
+                const gap = heard ? heard.time - note.time : null;
+                parts.push(`map: ${note.big ? 'big ' : ''}${note.kat ? 'kat' : 'don'}${gap === null ? `, no onset within ${matchMs} ms` : `, an onset heard ${Math.abs(gap) < 0.5 ? 'right on it' : `${Math.abs(gap).toFixed(0)} ms ${gap > 0 ? 'after' : 'before'}`}`}`);
             }
             const local = trendAt(ms);
             if (local !== null)
@@ -1947,7 +2008,7 @@
         try {
             const context = new AudioContext();
             const bus = () => { const gain = context.createGain(); gain.connect(context.destination); return gain; };
-            buses = { song: bus(), beats: bus(), onsets: bus() };
+            buses = { song: bus(), beats: bus(), onsets: bus(), map: bus() };
             context.createMediaElementSource(player).connect(buses.song);
             audio = context;
             applyVolumes();
@@ -1962,8 +2023,8 @@
 
     // Sliders go 0–100; the gain follows the square, which sounds closer to even steps. The clicks' default (60) is
     // their designed loudness, so they can go a little under 3× louder.
-    const volumes = { song: $('vol-song'), beats: $('vol-beats'), onsets: $('vol-onsets') };
-    const loudness = { song: 100, beats: 60, onsets: 60 };
+    const volumes = { song: $('vol-song'), beats: $('vol-beats'), onsets: $('vol-onsets'), map: $('vol-map') };
+    const loudness = { song: 100, beats: 60, onsets: 60, map: 60 };
     const gainOf = (name) => (Number(volumes[name].value) / loudness[name]) ** 2;
 
     function applyVolumes() {
@@ -1991,7 +2052,7 @@
     for (const [name, slider] of Object.entries(volumes)) {
         slider.addEventListener('input', () => {
             // Turning a click's volume up turns its clicks on.
-            const toggle = name === 'beats' ? $('click-beats') : name === 'onsets' ? $('click-onsets') : null;
+            const toggle = { beats: $('click-beats'), onsets: $('click-onsets'), map: $('click-map') }[name] ?? null;
             if (toggle && !toggle.checked && Number(slider.value) > 0) {
                 toggle.checked = true;
                 resetClicks();
@@ -2067,12 +2128,14 @@
     $('click-beats').addEventListener('change', resetClicks);
     $('click-onsets').addEventListener('change', resetClicks);
     $('click-off').addEventListener('change', resetClicks);
+    $('click-map').addEventListener('change', resetClicks);
 
     function scheduleClicks() {
         const beats = $('click-beats').checked;
         const onsets = $('click-onsets').checked;
         const offs = $('click-off').checked;
-        if (!report || player.paused || !audio || !buses || audio.state !== 'running' || (!beats && !onsets && !offs))
+        const map = $('click-map').checked ? currentMap() : null;
+        if (!report || player.paused || !audio || !buses || audio.state !== 'running' || (!beats && !onsets && !offs && !map))
             return;
         const at = now();
         const rate = player.playbackRate || 1;
@@ -2112,6 +2175,25 @@
             for (let i = firstAfter(list, scheduledTo); i < list.length && list[i].time <= horizon; i++)
                 blip(buses.onsets, when(list[i].time), 880, 0.08 + 0.22 * Math.min(1, list[i].strength), 'triangle', 0.03);
         }
+        if (map) {
+            const notes = map.notes;
+            for (let i = firstAfter(notes, scheduledTo); i < notes.length && notes[i].time <= horizon; i++)
+                drum(when(notes[i].time), notes[i].kat, notes[i].big);
+            // a drum roll ticks every quarter beat (osu!taiko's rate), a swell starts with a don
+            for (const roll of map.rolls) {
+                if (roll.end <= scheduledTo || roll.start > horizon)
+                    continue;
+                if (roll.swell) {
+                    if (roll.start > scheduledTo)
+                        drum(when(roll.start), false, roll.big);
+                    continue;
+                }
+                const step = map.segments[segmentIndexAt(roll.start, map.segments)].beat / 4;
+                for (let k = Math.max(0, Math.ceil((scheduledTo - roll.start) / step + 1e-9)); roll.start + k * step <= Math.min(roll.end, horizon); k++)
+                    if (roll.start + k * step > scheduledTo)
+                        blip(buses.map, when(roll.start + k * step), 2400, roll.big ? 0.16 : 0.11, 'triangle', 0.02);
+            }
+        }
         scheduledTo = horizon;
     }
 
@@ -2121,6 +2203,28 @@
         let hi = list.length;
         while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid].time <= ms) lo = mid + 1; else hi = mid; }
         return lo;
+    }
+
+    // A drum: a don is a low thump falling in pitch, a kat a short bright rim click; big ones are louder.
+    function drum(when, kat, big) {
+        const oscillator = audio.createOscillator();
+        const gain = audio.createGain();
+        const volume = big ? 0.55 : 0.36;
+        if (kat) {
+            oscillator.type = 'square';
+            oscillator.frequency.setValueAtTime(1650, when);
+            gain.gain.setValueAtTime(volume * 0.32, when);
+            gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.045);
+        } else {
+            oscillator.type = 'sine';
+            oscillator.frequency.setValueAtTime(190, when);
+            oscillator.frequency.exponentialRampToValueAtTime(80, when + 0.09);
+            gain.gain.setValueAtTime(volume, when);
+            gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.12);
+        }
+        oscillator.connect(gain).connect(buses.map);
+        oscillator.start(when);
+        oscillator.stop(when + 0.13);
     }
 
     function blip(bus, when, frequency, volume, type, length) {
@@ -2149,6 +2253,28 @@
     hub.onreconnecting(() => { $('pc-status').textContent = 'Reconnecting to the site…'; $('pc-status').className = 'status warn'; });
     hub.onreconnected(() => catchUp());
     hub.onclose(() => { $('pc-status').textContent = 'Lost the connection to the site: reload the page.'; $('pc-status').className = 'status error'; });
+
+    // A mapset generated on the Generate page, handed over to be seen here (handoff.js).
+    async function takeHandoff() {
+        const query = new URLSearchParams(location.search);
+        if (query.get('from') !== 'generate')
+            return;
+        history.replaceState(null, '', '/analyze');
+        let file = null;
+        try {
+            file = await window.taikoHandoff.take(10 * 60 * 1000, 'set');
+        } catch {
+            file = null;
+        }
+        const note = $('handoff-note');
+        note.hidden = false;
+        note.textContent = file
+            ? `The mapset just generated, ${file.name}: its song is analysed on your PC and its difficulties are drawn over what the mapper heard.`
+            : 'The mapset didn\'t make it from the Generate page: download it there and drop it here.';
+        if (file)
+            await chooseFiles([file]);
+    }
+    takeHandoff();
 
     async function start() {
         try {

@@ -20,6 +20,7 @@
         <input type="file" id="audio" accept=".mp3,.ogg,.wav,.osz,.osu" multiple />
         <span id="drop-label">Drop a song here (.mp3, .ogg, .wav), or a beatmap set (.osz) — or click to choose</span>
     </label>
+    <p id="handoff-note" class="hint" hidden></p>
     <p id="maps-line" class="hint maps-line" hidden></p>
     <label class="add-maps hint">Compare with a map: <input type="file" id="add-maps" accept=".osu,.osz" multiple /></label>
 
@@ -59,6 +60,10 @@
             <label class="check" title="A tick on every onset that snapped to the grid, at its tick"><input type="checkbox" id="click-onsets" /> Onset clicks</label>
             <label class="check" title="Also a lower tock on every onset off the grid, where it was heard"><input type="checkbox" id="click-off" /> off-grid</label>
             <input type="range" id="vol-onsets" class="volume" min="0" max="100" value="60" aria-label="Onset clicks volume" />
+        </span>
+        <span class="mix" id="map-mix" hidden>
+            <label class="check" title="The map's notes as drums: a don, a kat, louder when big, and its drum rolls' ticks"><input type="checkbox" id="click-map" /> Map hits</label>
+            <input type="range" id="vol-map" class="volume" min="0" max="100" value="60" aria-label="Map hits volume" />
         </span>
         <label class="inline">Speed
             <select id="speed">

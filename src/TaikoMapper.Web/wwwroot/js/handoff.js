@@ -1,5 +1,6 @@
-// Hands a song from the analysis page to the generator page: the file waits in this browser's IndexedDB for the moment
-// it takes to change pages (a File can't travel in a link), and is never sent anywhere. The timing travels in the link.
+// Hands a file from one page to the other: a song from the analysis page to the generator, a mapset generated back to
+// the analysis page. It waits in this browser's IndexedDB for the moment it takes to change pages (a File can't travel
+// in a link), and is never sent anywhere. The timing travels in the link.
 window.taikoHandoff = (() => {
     'use strict';
 
@@ -26,17 +27,17 @@ window.taikoHandoff = (() => {
     }
 
     return {
-        /** Keeps the song (a File) for the generator page. */
-        put: (file) => run((store) => store.put({ file, at: Date.now() }, 'song')),
+        /** Keeps a File for the other page: the song ('song') or a mapset ('set'). */
+        put: (file, key = 'song') => run((store) => store.put({ file, at: Date.now() }, key)),
 
-        /** The song handed over in the last few minutes, or null; taken out either way. */
-        async take(maxAgeMs = 10 * 60 * 1000) {
+        /** The file handed over in the last few minutes, or null; taken out either way. */
+        async take(maxAgeMs = 10 * 60 * 1000, key = 'song') {
             let kept = null;
             await run((store) => {
-                const request = store.get('song');
+                const request = store.get(key);
                 request.onsuccess = () => {
                     kept = request.result ?? null;
-                    store.delete('song');
+                    store.delete(key);
                 };
             });
             return kept && Date.now() - kept.at <= maxAgeMs ? kept.file : null;

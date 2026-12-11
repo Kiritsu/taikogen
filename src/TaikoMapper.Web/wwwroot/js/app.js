@@ -248,9 +248,10 @@
     // ---- the job, live -------------------------------------------------------------------------------------------
 
     function showJob(id, request) {
-        job = { id, rows: [], finished: false };
+        job = { id, rows: [], finished: false, name: `${request.artist} - ${request.title}` };
         $('job').hidden = false;
         $('download').hidden = true;
+        $('to-analysis').hidden = true;
         const timing = [
             request.bpm != null ? `${+request.bpm.toFixed(2)} BPM` : null,
             request.offsetMs != null ? `offset ${Math.round(request.offsetMs)} ms` : null,
@@ -313,8 +314,27 @@
         const link = $('download');
         link.href = `/api/jobs/${job.id}/result`;
         link.hidden = false;
+        $('to-analysis').hidden = typeof window.taikoHandoff === 'undefined';
         updateGenerate();
     }
+
+    // The mapset generated, on the analysis page: its song and its difficulties, over what the mapper heard. The
+    // .osz waits in this browser for the page change (handoff.js), and the analysis page sends it to the PC as any.
+    $('to-analysis').addEventListener('click', async () => {
+        const button = $('to-analysis');
+        button.disabled = true;
+        try {
+            const response = await fetch(`/api/jobs/${job.id}/result`, { credentials: 'same-origin' });
+            if (!response.ok)
+                throw new Error(`the site answered ${response.status}`);
+            const name = `${job.name.replace(/[\\/:*?"<>|]/g, '')}.osz`;
+            await window.taikoHandoff.put(new File([await response.blob()], name), 'set');
+            location.href = '/analyze?from=generate';
+        } catch (error) {
+            setStage(`The mapset couldn't be handed to the analysis page: ${error.message}. Download it and drop it there.`, 'error');
+            button.disabled = false;
+        }
+    });
 
     function applyFailure(message) {
         job.finished = true;

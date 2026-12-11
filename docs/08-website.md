@@ -130,6 +130,15 @@ button (or L) loops it, or what's on screen. **Beat clicks** (a click every beat
 (a tick on every snapped onset, at its tick; with **off-grid**, a lower tock on each onset off the grid, where it was
 heard) play with the song through Web Audio, so a wrong tempo or offset is heard at once; the song and each kind of
 click have their own volume (remembered by the browser), and **speed** plays it at ¾, ½ or ¼.
+The `<audio>` element plays the song, its pitch kept when slowed, but its position trails what is heard and jitters,
+so clicks scheduled from it land a little off. **Exact clicks** (remembered) plays it instead from the browser's own
+decode (`decodeAudioData`) through an `AudioBufferSourceNode`, on the clock the clicks are scheduled on, so they land
+on the sample; slowed down, its pitch drops. That decode is lined up with the analysis: the page finds the lag, within
+±150 ms and to a tenth of a ms, that best matches its waveform to the PC's (how much each 5 ms frame's swing rises
+over the last), says it, and plays the decode shifted by it when it stands out (a score of 0.2 or more and 0.05 above
+any lag 20 ms away). The PC's own decode of a song, as a WAV, lines up at 0 (within 1 ms, a score of 0.99); Chrome
+decodes the MP3 it came from 21 ms later than the PC (0.99), so the clicks the element plays may be that much off on
+an MP3. Lining up needs the waveform: an older agent's analysis plays the decode as it is.
 Below are the detected tempo and offset, other tempos to try (what detection weighed, half and double), the onsets'
 count and how they snapped, and, when the analysis found several timing sections, a table of them: where each starts,
 its tempo, how many of its onsets are on the grid and where its strong hits land (click one to go there). An older

@@ -78,6 +78,7 @@
                 <option value="0.25">0.25×</option>
             </select>
         </label>
+        <label class="check" id="exact-toggle" title="Play the song from your browser's own decode, through Web Audio, so the clicks land on its very samples (the pitch changes when slowed)"><input type="checkbox" id="exact" /> Exact clicks</label>
         <label class="check" title="Keep the playhead in view (F)"><input type="checkbox" id="follow" checked /> Follow</label>
         <label class="check" id="wave-toggle" title="The song's waveform, as your PC decoded it, above the spectrum" hidden><input type="checkbox" id="show-wave" checked /> Waveform</label>
         <label class="check" id="internals-toggle" title="What timing detection weighed: the tempo window by window, the regions, the beat's phase and the half-beat vote" hidden><input type="checkbox" id="show-internals" /> Internals</label>
@@ -85,6 +86,8 @@
         <button type="button" id="zoom-out" class="icon secondary" aria-label="Zoom out" title="Zoom out (−)">−</button>
         <button type="button" id="zoom-in" class="icon secondary" aria-label="Zoom in" title="Zoom in (+)">+</button>
     </div>
+
+    <p id="exact-note" class="hint exact-note" hidden></p>
 
     <div class="trial" id="trial-bar">
         <span class="nudge" title="The tempo of the grid">

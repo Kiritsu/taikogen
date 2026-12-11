@@ -7,7 +7,8 @@
     'use strict';
 
     const $ = (id) => document.getElementById(id);
-    const player = $('player');
+    const element = $('player'); // the song, played by the browser's <audio> element
+    let player = element;          // what plays it: the element, or `exact` (sample-locked playback)
 
     // ---- API ---------------------------------------------------------------------------------------------------
 
@@ -185,7 +186,10 @@
             URL.revokeObjectURL(songUrl);
         songUrl = URL.createObjectURL(file);
         pause();
-        player.src = songUrl;
+        element.src = songUrl;
+        exact.unload();
+        if (player === exact)
+            decodeSong();
         $('drop-label').textContent = `${file.name} · ${(file.size / 1024 / 1024).toFixed(1)} MB`;
         $('drop').classList.add('chosen');
         $('bpm').value = '';
@@ -417,6 +421,7 @@
         renderLoop();
         resize();
         updateAnalyse();
+        lineUp();
     }
 
     // ---- timing helpers ------------------------------------------------------------------------------------------
@@ -2458,7 +2463,7 @@
             const context = new AudioContext();
             const bus = () => { const gain = context.createGain(); gain.connect(context.destination); return gain; };
             buses = { song: bus(), beats: bus(), onsets: bus(), map: bus() };
-            context.createMediaElementSource(player).connect(buses.song);
+            context.createMediaElementSource(element).connect(buses.song);
             audio = context;
             applyVolumes();
         } catch {
@@ -2467,6 +2472,361 @@
         }
         return audio;
     }
+
+    // ---- sample-locked playback ----------------------------------------------------------------------------------
+
+    // The song as the browser decodes it (decodeAudioData), played through Web Audio. The clicks are then scheduled on
+    // the clock its samples play on, so they land on the sample, where the <audio> element's position trails what is
+    // heard and jitters. Slowed down, its pitch drops (no time-stretching). It stands in for the element where the
+    // page uses one: currentTime (s), paused, playbackRate, play(), pause() and the play, pause and seeked events.
+    // The song's time t (the analysis's) plays the decode at t + shiftMs.
+    class ExactPlayer extends EventTarget {
+        buffer = null;
+        #shiftMs = 0;
+        #source = null;
+        #position = 0;  // the song's ms where it stopped, or where the source started
+        #startedAt = 0; // the context time #position plays at
+        #rate = 1;
+
+        get paused() { return this.#source === null; }
+        get endMs() { return this.buffer ? this.buffer.duration * 1000 - this.#shiftMs : 0; }
+        get currentTime() { return this.#now() / 1000; }
+        set currentTime(seconds) {
+            this.#position = Math.max(0, seconds * 1000);
+            if (this.#source)
+                this.#start();
+            this.dispatchEvent(new Event('seeked'));
+        }
+        get playbackRate() { return this.#rate; }
+        set playbackRate(rate) {
+            this.#restart(() => { this.#rate = rate; });
+        }
+        get shiftMs() { return this.#shiftMs; }
+        set shiftMs(ms) {
+            this.#restart(() => { this.#shiftMs = ms; });
+        }
+
+        async play() {
+            if (!this.buffer || !audio)
+                throw new Error('it isn\'t decoded yet');
+            if (this.#source)
+                return;
+            if (this.#position >= this.endMs)
+                this.#position = 0; // from the start again, as the element does once it ended
+            this.#start();
+            this.dispatchEvent(new Event('play'));
+        }
+
+        pause() {
+            if (!this.#source)
+                return;
+            this.#position = this.#now();
+            this.#stop();
+            this.dispatchEvent(new Event('pause'));
+        }
+
+        unload() {
+            this.pause();
+            this.buffer = null;
+            this.#shiftMs = 0;
+            this.#position = 0;
+        }
+
+        #now() {
+            return this.#source ? this.#position + (audio.currentTime - this.#startedAt) * 1000 * this.#rate : this.#position;
+        }
+
+        // Changes how it plays; playing, it goes on from where it is.
+        #restart(change) {
+            if (!this.#source)
+                return change();
+            this.#position = this.#now();
+            change();
+            this.#start();
+        }
+
+        #stop() {
+            const source = this.#source;
+            this.#source = null;
+            source.onended = null;
+            source.stop();
+            source.disconnect();
+        }
+
+        #start() {
+            if (this.#source)
+                this.#stop();
+            const source = audio.createBufferSource();
+            source.buffer = this.buffer;
+            source.playbackRate.value = this.#rate;
+            source.connect(buses.song);
+            const at = audio.currentTime + 0.02; // a moment ahead, so its first samples aren't cut
+            const offset = (this.#position + this.#shiftMs) / 1000; // where in the decode
+            if (offset >= 0)
+                source.start(at, Math.min(offset, this.buffer.duration));
+            else
+                source.start(at - offset / this.#rate); // the song's time 0 comes before the decode's
+            this.#startedAt = at;
+            source.onended = () => {
+                if (this.#source !== source)
+                    return;
+                this.#position = Math.min(this.#now(), this.endMs);
+                this.#source = null;
+                source.disconnect();
+                this.dispatchEvent(new Event('pause'));
+            };
+            this.#source = source;
+        }
+    }
+    const exact = new ExactPlayer();
+
+    let decoding = null; // { file, done }: the song being decoded for `exact`
+    let shift = null;    // how the decode lines up with the analysis (measureShift), once measured
+
+    // Decodes the song for `exact`, once a song. False (and says why) when the browser can't.
+    function decodeSong() {
+        if (exact.buffer)
+            return Promise.resolve(true);
+        if (decoding?.file === song)
+            return decoding.done;
+        const file = song;
+        const context = ensureAudio();
+        if (!file || !context) {
+            if (!context)
+                showError('This browser can\'t play the song through Web Audio, so exact clicks are off.');
+            return Promise.resolve(false);
+        }
+        shift = null;
+        renderExactNote('Decoding the song in your browser…');
+        const done = (async () => {
+            try {
+                const buffer = await context.decodeAudioData(await file.arrayBuffer());
+                if (song !== file)
+                    return false;
+                exact.buffer = buffer;
+                lineUp();
+                return true;
+            } catch (error) {
+                if (song === file) {
+                    showError(`Your browser couldn't decode the song itself (${error?.message || 'unknown format'}), so it plays as before.`);
+                    $('exact').checked = false;
+                    await useExact(false);
+                }
+                return false;
+            } finally {
+                if (decoding?.done === done)
+                    decoding = null;
+            }
+        })();
+        decoding = { file, done };
+        return done;
+    }
+
+    // Has `exact` play the decode lined up with the analysis: shifted by how much later than the PC's decode the
+    // browser's plays the song, when that could be measured.
+    function lineUp() {
+        if (report && exact.buffer) {
+            shift = measureShift(exact.buffer, report.waveform);
+            exact.shiftMs = shift?.sure ? shift.ms : 0;
+            resetClicks();
+        }
+        renderExactNote();
+    }
+
+    // How much later than the analysis (the PC's decode) the browser's decode plays the song, in ms: the lag within
+    // ±150 ms, to a tenth of a ms, that best lines up the decode's waveform with the PC's (the report's lowest and
+    // highest sample of every 5 ms, against the song's peak), compared by how much each frame's swing rises over the
+    // last (onsets, more than how loud a stretch is). Identical samples line up at 0. { ms, score, other, sure }: sure
+    // when that lag stands out from the others. Null without the PC's waveform (older agents).
+    function measureShift(buffer, waveform) {
+        const frame = 1000 / waveform?.rate;
+        if (!waveform || !Number.isInteger(frame))
+            return null;
+        const rate = buffer.sampleRate;
+        const blocks = Math.floor(buffer.length * 1000 / rate);
+        const frames = waveform.values.length / 2;
+        if (blocks < 2000 || frames < 400)
+            return null;
+
+        // the mono mix's lowest and highest sample of every ms, and the song's peak as the PC takes it: the 99.99th
+        // percentile of the samples' size
+        const left = buffer.getChannelData(0);
+        const right = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : null;
+        const low = new Float32Array(blocks);
+        const high = new Float32Array(blocks);
+        let loudest = 0;
+        for (let b = 0; b < blocks; b++) {
+            const to = Math.floor((b + 1) * rate / 1000);
+            let lo = 0;
+            let hi = 0;
+            for (let i = Math.floor(b * rate / 1000); i < to; i++) {
+                const v = right ? (left[i] + right[i]) * 0.5 : left[i];
+                if (v < lo) lo = v;
+                else if (v > hi) hi = v;
+            }
+            low[b] = lo;
+            high[b] = hi;
+            loudest = Math.max(loudest, -lo, hi);
+        }
+        if (!(loudest > 0))
+            return null;
+        const bins = 4096;
+        const counts = new Int32Array(bins);
+        const samples = Math.floor(blocks * rate / 1000);
+        for (let i = 0; i < samples; i++) {
+            const v = right ? (left[i] + right[i]) * 0.5 : left[i];
+            counts[Math.min(bins - 1, Math.floor(Math.abs(v) / loudest * bins))]++;
+        }
+        let peak = loudest;
+        for (let bin = bins - 1, above = Math.floor(samples * 0.0001); bin > 0; bin--) {
+            above -= counts[bin];
+            if (above < 0) {
+                peak = (bin + 1) / bins * loudest;
+                break;
+            }
+        }
+
+        // the decode's swing over a frame starting at each ms, and its rise over the frame before
+        const clamp = (v) => Math.max(-1, Math.min(1, v / peak));
+        const swing = new Float32Array(blocks);
+        for (let t = 0; t + frame <= blocks; t++) {
+            let lo = 0;
+            let hi = 0;
+            for (let k = t; k < t + frame; k++) {
+                lo = Math.min(lo, low[k]);
+                hi = Math.max(hi, high[k]);
+            }
+            swing[t] = (clamp(hi) - clamp(lo)) / 2;
+        }
+        const rise = new Float32Array(blocks);
+        for (let t = frame; t < blocks; t++)
+            rise[t] = Math.max(0, swing[t] - swing[t - frame]);
+        // the PC's, frame by frame
+        const values = waveform.values;
+        const pcRise = new Float32Array(frames);
+        for (let f = 1; f < frames; f++) {
+            const swingOf = (g) => (values[2 * g + 1] - values[2 * g]) / 254;
+            pcRise[f] = Math.max(0, swingOf(f) - swingOf(f - 1));
+        }
+        const mean = (list) => list.reduce((a, b) => a + b, 0) / list.length;
+        const riseMean = mean(rise);
+        const pcMean = mean(pcRise);
+
+        const range = 150;
+        const scores = new Float64Array(2 * range + 1);
+        let pcSpread = 0;
+        let riseSpread = 0;
+        for (let lag = -range; lag <= range; lag++) {
+            let sum = 0;
+            for (let f = 1; f < frames; f++) {
+                const t = f * frame + lag;
+                if (t < frame || t >= blocks)
+                    continue;
+                const a = pcRise[f] - pcMean;
+                const b = rise[t] - riseMean;
+                sum += a * b;
+                if (lag === 0) {
+                    pcSpread += a * a;
+                    riseSpread += b * b;
+                }
+            }
+            scores[lag + range] = sum;
+        }
+        const norm = Math.sqrt(pcSpread * riseSpread) || 1;
+        for (let i = 0; i < scores.length; i++)
+            scores[i] /= norm;
+
+        let best = 0;
+        for (let i = 1; i < scores.length; i++)
+            if (scores[i] > scores[best])
+                best = i;
+        let other = -Infinity; // the best lag 20 ms or more away
+        for (let i = 0; i < scores.length; i++)
+            if (Math.abs(i - best) >= 20)
+                other = Math.max(other, scores[i]);
+        // between the ms, where a parabola through the peak and its neighbours tops
+        let ms = best - range;
+        if (best > 0 && best < scores.length - 1) {
+            const [a, b, c] = [scores[best - 1], scores[best], scores[best + 1]];
+            const curve = a - 2 * b + c;
+            if (curve < 0)
+                ms += 0.5 * (a - c) / curve;
+        }
+        const score = scores[best];
+        const sure = best > 0 && best < scores.length - 1 && score >= 0.2 && score - other >= 0.05;
+        return { ms: Math.round(ms * 10) / 10, score, other, sure };
+    }
+
+    function renderExactNote(text) {
+        const note = $('exact-note');
+        note.hidden = !$('exact').checked;
+        if (note.hidden)
+            return;
+        if (text) {
+            note.textContent = text;
+            return;
+        }
+        const slowed = Number($('speed').value) < 1;
+        const parts = [`Exact clicks: the song plays from your browser's own decode, so the clicks land on its samples${slowed ? '; slowed down, its pitch drops' : ''}.`];
+        if (!exact.buffer)
+            parts.push('It is decoded when you play.');
+        else if (!shift)
+            parts.push(report?.waveform
+                ? 'It plays as decoded: there was too little of it to line up with your PC\'s.'
+                : 'It plays as decoded: lining it up with your PC\'s decode needs the waveform, which a newer agent sends.');
+        else if (!shift.sure)
+            parts.push('It plays as decoded: no lag stood out to line it up with your PC\'s decode.');
+        else if (Math.abs(shift.ms) < 1)
+            parts.push('Your browser decodes the song where your PC did (within 1 ms).');
+        else {
+            const by = `${Math.abs(shift.ms).toFixed(1)} ms`;
+            parts.push(`Your browser decodes the song ${by} ${shift.ms > 0 ? 'later' : 'earlier'} than your PC did, so it plays ${by} ${shift.ms > 0 ? 'earlier' : 'later'}: the song, the grid and the clicks line up as analysed.`);
+        }
+        note.textContent = parts.join(' ');
+        note.title = shift ? `How well the two line up: ${shift.score.toFixed(2)} at that lag, ${shift.other.toFixed(2)} at the best one 20 ms or more away (1 is perfectly)` : '';
+    }
+
+    // Plays the song with `exact` (on) or the element, going on from where it was.
+    async function useExact(on) {
+        const target = on ? exact : element;
+        if (target === player)
+            return renderExactNote();
+        if (on && song && !(await decodeSong())) {
+            $('exact').checked = false;
+            return renderExactNote();
+        }
+        const at = now();
+        const playing = !player.paused;
+        player.pause();
+        player = target;
+        player.playbackRate = Number($('speed').value);
+        player.currentTime = at / 1000;
+        resetClicks();
+        renderExactNote();
+        if (playing)
+            await play();
+        requestDraw();
+    }
+
+    if (typeof AudioContext === 'undefined')
+        $('exact-toggle').hidden = true;
+    else {
+        try {
+            $('exact').checked = localStorage.getItem('taiko.exact') === 'on';
+        } catch {
+            // private browsing: off
+        }
+        if ($('exact').checked)
+            player = exact; // the song is decoded once there is one
+    }
+    $('exact').addEventListener('change', () => {
+        try {
+            localStorage.setItem('taiko.exact', $('exact').checked ? 'on' : 'off');
+        } catch {
+            // not remembered
+        }
+        useExact($('exact').checked);
+    });
 
     // ---- volumes -------------------------------------------------------------------------------------------------
 
@@ -2480,10 +2840,10 @@
         for (const name of Object.keys(volumes))
             volumes[name].title = `${volumes[name].value}%`;
         if (!buses) {
-            player.volume = Math.min(1, gainOf('song')); // without Web Audio, the song's own volume
+            element.volume = Math.min(1, gainOf('song')); // without Web Audio, the song's own volume
             return;
         }
-        player.volume = 1; // the song's bus sets it instead
+        element.volume = 1; // the song's bus sets it instead
         for (const name of Object.keys(buses))
             buses[name].gain.setTargetAtTime(gainOf(name), audio.currentTime, 0.015);
     }
@@ -2525,6 +2885,8 @@
         const context = ensureAudio();
         if (context && context.state !== 'running')
             await context.resume().catch(() => {});
+        if (player === exact && !exact.buffer && !(await decodeSong()))
+            return;
         if (looping && (now() < loop.start || now() >= loop.end))
             player.currentTime = loop.start / 1000;
         resetClicks();
@@ -2537,22 +2899,41 @@
 
     $('play').addEventListener('click', togglePlay);
     // Clicks are scheduled on a timer of their own: animation frames stop while the tab is in the background.
+    // Both players send these; only the one playing the song counts (the other's last pause arrives after a switch).
     let clickTimer = null;
-    player.addEventListener('play', () => {
+    const onPlay = (event) => {
+        if (event.currentTarget !== player)
+            return;
         $('play').textContent = '❚❚';
         $('play').setAttribute('aria-label', 'Pause');
         clearInterval(clickTimer);
         clickTimer = setInterval(() => { keepLooping(); scheduleClicks(); }, 25);
         tick();
-    });
-    player.addEventListener('pause', () => {
+    };
+    const onPause = (event) => {
+        if (event.currentTarget !== player)
+            return;
         $('play').textContent = '▶';
         $('play').setAttribute('aria-label', 'Play');
         clearInterval(clickTimer);
         requestDraw();
+    };
+    const onSeeked = (event) => {
+        if (event.currentTarget !== player)
+            return;
+        resetClicks();
+        requestDraw();
+    };
+    for (const target of [element, exact]) {
+        target.addEventListener('play', onPlay);
+        target.addEventListener('pause', onPause);
+        target.addEventListener('seeked', onSeeked);
+    }
+    $('speed').addEventListener('change', () => {
+        element.playbackRate = exact.playbackRate = Number($('speed').value);
+        resetClicks();
+        renderExactNote();
     });
-    player.addEventListener('seeked', () => { resetClicks(); requestDraw(); });
-    $('speed').addEventListener('change', () => { player.playbackRate = Number($('speed').value); resetClicks(); });
 
     function keepInView() {
         view.start = now() - view.span * 0.3;

@@ -293,3 +293,4 @@ button.link { background: none; border: 0; padding: 0; margin: 0; color: var(--a
 .internals .hint { margin: .2rem 0 .4rem; }
 .internals td, .internals th { font-variant-numeric: tabular-nums; }
 .internals td:nth-child(5) { white-space: nowrap; }
+.exact-note { margin: -.2rem 0 .6rem; }

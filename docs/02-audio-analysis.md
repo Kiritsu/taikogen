@@ -101,11 +101,20 @@ of **timing segments** (each a start time + BPM, i.e. one osu! timing point) in 
 **Tier 1 — offset and drift.** The precise offset is the beat *phase* that best aligns the onset
 function to a grid at the detected tempo (a comb fold over one beat, refined to sub-frame resolution).
 The fold can lock onto the **off-beat** — half a beat away — when hi-hats or snares dominate the onset
-function, so the analyzer also compares the attacks on both phases in the bass-to-upper-mid bands (2–5 of
-the six; roughly 130 Hz–7.8 kHz) and moves to the other phase when it carries more of them: the beat is where
-the drums and voice hit. Sub-bass (rumble, off-beat basslines) and the top band (hi-hats, as often between
-beats as on them) are left out; the kick bands alone picked the map's half of the beat less often (490 of 530
-songs, against 512).
+function, so the analyzer weighs the evidence for each phase and moves to the other one when it has more:
+- **Attacks.** The beat is where the drums and voice hit. Each of the bass-to-upper-mid bands (2–5 of the six;
+  roughly 130 Hz–7.8 kHz) votes by how much stronger its attacks are on one phase than on the other (the log of
+  the ratio), so every band has the same say however loud it is. Sub-bass (rumble, off-beat basslines) and the
+  top band (hi-hats, as often between beats as on them) are left out.
+- **Starts.** Songs and sections start on a beat: the song's first strong onset and its 16 biggest rises in
+  loudness (from the beat before to the beat after) vote for the phase they are nearer. They decide when the
+  bands come out close.
+
+Summing the bands' attacks instead let the loudest band decide: a hardbass song with its kick body on the beat
+and its hats and upper mids on the off-beat came out a 2% tie, and the grid sat on the off-beat. Across the
+corpus, with the map's BPM given, maps off by half a beat went from 1,004 to 561 of 15,974, and the share of
+the map's beats on the fully automatic grid from 83.9% to 85.3%.
+
 Because the BPM is refined precisely (§2.3), the grid no longer slides — a constant-tempo song is **one
 segment** for its whole length. Only when the BPM is given by hand (`--bpm`, which is used exactly as given)
 does the analyzer also track the phase in sliding windows and emit a **re-anchoring segment** (same BPM,

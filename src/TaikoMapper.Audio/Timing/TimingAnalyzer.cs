@@ -339,47 +339,142 @@ public sealed class TimingAnalyzer(
     }
 
     /// <summary>
-    /// The flux fold can lock onto the off-beat, half a beat away, when hi-hats dominate it. The beat is where the
-    /// drums and voice attack: this returns half a beat when the other phase carries stronger attacks from the bass to
-    /// the upper mids (bands 1–4 of 6: about 130 Hz–7.8 kHz at the timing analysis' resolution), else 0. Sub-bass
-    /// rumble and the top band (hi-hats, as often off the beat as on it) are left out: with the map's BPM given, this
-    /// picked the map's half of the beat on 512 of 530 songs, against 490 for the kick bands alone. Without band
-    /// energies it never shifts.
+    /// The flux fold can lock onto the off-beat, half a beat away, when hi-hats dominate it. This returns half a beat
+    /// when the other phase has more of the evidence for the beat, else 0. Votes for the other phase are positive:
+    /// <list type="bullet">
+    /// <item>The beat is where the drums and voice attack. Each of bands 1–4 of 6 (about 130 Hz–7.8 kHz at the timing
+    /// analysis' resolution) votes the log of its attacks on the other phase over those on this one. Sub-bass rumble
+    /// and the top band (hi-hats, as often off the beat as on it) are left out. Every band has the same say however
+    /// loud it is: summing their attacks let the loudest decide, and a hardbass song with its kick body on the beat and
+    /// its hats and upper mids on the off-beat came out a 2% tie, on the off-beat.</item>
+    /// <item>Songs and sections start on a beat: the song's first strong onset (±<see cref="FirstOnsetWeight"/>) and
+    /// its <see cref="SectionStarts"/> biggest rises in loudness (±1 between them) vote for the phase they are nearer.
+    /// They decide when the bands come out close.</item>
+    /// </list>
+    /// With the map's BPM given, on the 3,338 single-tempo timings of the 15,974-map corpus whose fold sat on the beat
+    /// or the off-beat, summed attacks picked the wrong half for 165, band votes for 136, band and start votes for 90
+    /// (about as good with a start vote's weight halved or raised by half, or with 8 or 32 section starts). Without
+    /// band energies it never shifts.
     /// </summary>
     private static double BeatPhaseShiftMs(OnsetEnvelope odf, int start, int end, double offsetMs, double beatMs)
     {
         if (odf.BandCount < 2)
             return 0.0;
-        var here = BandAttacks(odf, start, end, offsetMs, beatMs);
-        var other = BandAttacks(odf, start, end, offsetMs + beatMs / 2.0, beatMs);
-        return other > here ? beatMs / 2.0 : 0.0;
+        var other = offsetMs + beatMs / 2.0;
+        var vote = 0.0;
+        for (var band = 1; band <= Math.Min(4, odf.BandCount - 1); band++)
+            vote += Math.Log((BandAttacks(odf, start, end, other, beatMs, band) + Tiny) / (BandAttacks(odf, start, end, offsetMs, beatMs, band) + Tiny));
+        vote += FirstOnsetWeight * FirstOnsetVote(odf, start, end, offsetMs, beatMs);
+        vote += SectionStartVote(odf, start, end, offsetMs, beatMs);
+        return vote > 0 ? beatMs / 2.0 : 0.0;
     }
 
-    /// <summary>Sums, over the beats in [<paramref name="start"/>, <paramref name="end"/>), the strongest rise of bands 1–4's energy within ±2 frames.</summary>
-    private static double BandAttacks(OnsetEnvelope odf, int start, int end, double offsetMs, double beatMs)
+    private const double Tiny = 1e-6; // so a band silent on both phases votes 0
+    private const double FirstOnsetWeight = 0.5;
+    private const int SectionStarts = 16;
+
+    /// <summary>Sums, over the beats in [<paramref name="start"/>, <paramref name="end"/>), the strongest rise of <paramref name="band"/>'s energy within ±2 frames.</summary>
+    private static double BandAttacks(OnsetEnvelope odf, int start, int end, double offsetMs, double beatMs, int band)
     {
         const int reach = 2;
+        var score = 0.0;
+        var last = Math.Min(end, odf.Count) - 1;
+        foreach (var centre in BeatFrames(odf, start, end, offsetMs, beatMs))
+        {
+            var best = 0.0;
+            for (var f = Math.Max(1, centre - reach); f <= Math.Min(last, centre + reach); f++)
+                best = Math.Max(best, odf.BandEnergy(f, band) - odf.BandEnergy(f - 1, band));
+            score += best;
+        }
+        return score;
+    }
+
+    /// <summary>The frames of the beats in [<paramref name="start"/>, <paramref name="end"/>) of a grid at <paramref name="offsetMs"/>.</summary>
+    private static IEnumerable<int> BeatFrames(OnsetEnvelope odf, int start, int end, double offsetMs, double beatMs)
+    {
         var beatFrames = beatMs / 1000.0 * odf.FrameRate;
         var frame = (offsetMs / 1000.0 * odf.SampleRate - odf.FrameSize / 2.0) / odf.HopSize; // inverse of FrameToMs
         frame += Math.Ceiling((start - frame) / beatFrames) * beatFrames;
         var last = Math.Min(end, odf.Count) - 1;
-        var lastBand = Math.Min(4, odf.BandCount - 1);
-
-        var score = 0.0;
         for (; frame < last; frame += beatFrames)
+            yield return (int)Math.Round(frame);
+    }
+
+    /// <summary>
+    /// −1 when the first onset of [<paramref name="start"/>, <paramref name="end"/>) reaching a fifth of its 99th
+    /// percentile flux (its peak within 3 frames) is nearer the beats at <paramref name="offsetMs"/>, +1 when nearer the
+    /// other phase, 0 for a silent stretch.
+    /// </summary>
+    private static double FirstOnsetVote(OnsetEnvelope odf, int start, int end, double offsetMs, double beatMs)
+    {
+        start = Math.Max(0, start);
+        end = Math.Min(end, odf.Count);
+        if (end <= start)
+            return 0.0;
+        var sorted = odf.Flux[start..end];
+        Array.Sort(sorted);
+        var threshold = sorted[(int)(sorted.Length * 0.99)] * 0.2;
+        if (threshold <= 0)
+            return 0.0;
+        for (var f = start; f < end; f++)
         {
-            var centre = (int)Math.Round(frame);
-            var best = 0.0;
-            for (var f = Math.Max(1, centre - reach); f <= Math.Min(last, centre + reach); f++)
-            {
-                var rise = 0.0;
-                for (var b = 1; b <= lastBand; b++)
-                    rise += Math.Max(0.0, odf.BandEnergy(f, b) - odf.BandEnergy(f - 1, b));
-                best = Math.Max(best, rise);
-            }
-            score += best;
+            if (odf.Flux[f] < threshold)
+                continue;
+            var peak = f;
+            for (var g = f + 1; g < Math.Min(end, f + 4); g++)
+                if (odf.Flux[g] > odf.Flux[peak])
+                    peak = g;
+            return Math.Abs(WrapHalf(odf.FrameToMs(peak) - offsetMs, beatMs)) < beatMs / 4 ? -1.0 : 1.0;
         }
-        return score;
+        return 0.0;
+    }
+
+    /// <summary>
+    /// Where sections start: the <see cref="SectionStarts"/> biggest rises of the mean log energy (all bands) from the
+    /// beat before a frame to the beat after it, each a local maximum within a beat. Returns how many more of them are
+    /// nearer the other phase than the beats at <paramref name="offsetMs"/>, as a share of them all (−1 to 1).
+    /// </summary>
+    private static double SectionStartVote(OnsetEnvelope odf, int start, int end, double offsetMs, double beatMs)
+    {
+        start = Math.Max(0, start);
+        end = Math.Min(end, odf.Count);
+        var n = end - start;
+        var w = Math.Max(2, (int)Math.Round(beatMs / 1000.0 * odf.FrameRate));
+        if (n < 3 * w)
+            return 0.0;
+
+        var cumulative = new double[n + 1]; // running sum of the log energy
+        for (var i = 0; i < n; i++)
+        {
+            var energy = 0.0;
+            for (var b = 0; b < odf.BandCount; b++)
+                energy += odf.BandEnergy(start + i, b);
+            cumulative[i + 1] = cumulative[i] + Math.Log(energy + 1e-3);
+        }
+        var rise = new double[n];
+        for (var c = w; c + w <= n; c++)
+            rise[c] = (cumulative[c + w] - cumulative[c] - (cumulative[c] - cumulative[c - w])) / w;
+
+        var peaks = new List<(double Rise, int Frame)>();
+        for (var f = w; f + w < n; f++)
+        {
+            var isPeak = rise[f] > 0;
+            for (var g = Math.Max(0, f - w); g <= Math.Min(n - 1, f + w) && isPeak; g++)
+                if (rise[g] > rise[f] || (rise[g] == rise[f] && g < f))
+                    isPeak = false;
+            if (isPeak)
+                peaks.Add((rise[f], f));
+        }
+
+        double here = 0, other = 0;
+        foreach (var (_, f) in peaks.OrderByDescending(p => p.Rise).Take(SectionStarts))
+        {
+            if (Math.Abs(WrapHalf(odf.FrameToMs(start + f) - offsetMs, beatMs)) < beatMs / 4)
+                here++;
+            else
+                other++;
+        }
+        return (other - here) / Math.Max(1, here + other);
     }
 
     private static double Median(List<double> values)

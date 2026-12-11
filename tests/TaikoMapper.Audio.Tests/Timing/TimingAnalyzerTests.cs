@@ -148,6 +148,49 @@ public class TimingAnalyzerTests
     }
 
     [Test]
+    public void When_the_bands_lean_slightly_off_the_beat_the_grid_goes_where_the_song_and_its_sections_start()
+    {
+        // 150 BPM, as loud throughout: the same hit on each beat and off-beat in bands 1–4, the off-beat's a little
+        // stronger there and in the flux (so the fold locks onto it). The song starts on a beat, and so does the music
+        // after an eight-beat break.
+        const int bands = 6;
+        const int frames = 6891;
+        const int firstBeat = 200;
+        var period = PeriodFrames(150.0);
+        var breakStart = (int)Math.Round(firstBeat + 20 * period);
+        var breakEnd = (int)Math.Round(firstBeat + 28 * period);
+        var flux = new double[frames];
+        var energy = new double[frames * bands];
+        for (var f = firstBeat; f < frames - 50; f++)
+            if (f < breakStart || f >= breakEnd)
+                energy[f * bands] = 10.0; // the song's steady loudness, all in band 0 between hits
+
+        for (var k = 0; firstBeat + (k + 1) * period < frames - 50; k++)
+        {
+            if (k is >= 20 and < 28)
+                continue;
+            foreach (var (at, strength) in new[] { (firstBeat + k * period, 1.0), (firstBeat + (k + 0.5) * period, 1.05) })
+            {
+                var hit = (int)Math.Round(at);
+                flux[hit] = strength - 0.1;
+                for (var f = hit; f < hit + 4; f++)
+                {
+                    energy[f * bands] = 10.0 - 4 * strength; // moves into bands 1–4: the loudness stays the same
+                    for (var b = 1; b <= 4; b++)
+                        energy[f * bands + b] = strength;
+                }
+            }
+        }
+        var odf = new OnsetEnvelope(flux, SampleRate, HopSize, FrameSize, energy, bands);
+
+        var segment = new TimingAnalyzer().Analyze(odf, bpm: 150.0)[0];
+
+        var beatMs = 60_000.0 / 150.0;
+        var error = Math.IEEERemainder(segment.StartMs - odf.FrameToMs(firstBeat), beatMs);
+        Assert.That(Math.Abs(error), Is.LessThan(10.0), "the grid sits where the song and the music after the break start");
+    }
+
+    [Test]
     public void A_region_its_neighbours_tempo_explains_as_well_is_merged_into_it()
     {
         var odf = ClickTrack(frames: 6891, impulsePeriodFrames: PeriodFrames(180.0)); // 40 s, 180 BPM throughout

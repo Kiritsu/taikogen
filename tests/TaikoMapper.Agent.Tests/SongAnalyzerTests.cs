@@ -72,6 +72,26 @@ public class SongAnalyzerTests
     }
 
     [Test]
+    public void The_waveform_shows_each_kick_against_silence()
+    {
+        var report = SongAnalyzer.Analyze(Kicks(120, 250, 4), new AnalysisRequest());
+
+        var values = Convert.FromBase64String(report.Waveform!.Values);
+        var rate = report.Waveform.FrameRate;
+        (byte Low, byte High) At(double ms) => (values[2 * (int)(ms * rate / 1000)], values[2 * (int)(ms * rate / 1000) + 1]);
+        Assert.Multiple(() =>
+        {
+            Assert.That(values.Length, Is.EqualTo(2 * 4 * rate).Within(2), "two bytes a frame");
+            Assert.That(At(100), Is.EqualTo(((byte)128, (byte)128)), "silence before the first kick");
+            var kick = At(260);
+            Assert.That(kick.High, Is.GreaterThan(200), "a kick reaches near the peak");
+            Assert.That(kick.Low, Is.LessThan(100), "and swings below silence");
+            Assert.That(values.Max(), Is.LessThanOrEqualTo(255));
+            Assert.That(Enumerable.Range(0, values.Length / 2).All(f => values[2 * f] <= values[2 * f + 1]), Is.True, "lowest under highest");
+        });
+    }
+
+    [Test]
     public void Timing_set_by_hand_is_used()
     {
         var report = SongAnalyzer.Analyze(Kicks(120, 250, 8), new AnalysisRequest(Bpm: 100, OffsetMs: 40));
@@ -103,6 +123,7 @@ public class SongAnalyzerTests
             Assert.That(Names(root.GetProperty("spectrum")), Is.SupersetOf(new[] { "frameRate", "firstMs", "bands", "values" }));
             Assert.That(Names(root.GetProperty("onsets")[0]), Is.SupersetOf(new[] { "timeMs", "strength", "snappedMs", "divisor", "residualMs", "onTick" }));
             Assert.That(Names(root.GetProperty("peaks")), Is.SupersetOf(new[] { "threshold", "separationMs" }));
+            Assert.That(Names(root.GetProperty("waveform")), Is.SupersetOf(new[] { "frameRate", "values" }));
         });
     }
 }

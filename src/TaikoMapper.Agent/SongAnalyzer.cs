@@ -17,6 +17,9 @@ public static class SongAnalyzer
     private const int SpectrumHopSize = 441;
     private const int SpectrumBands = 16;
 
+    /// <summary>The waveform's frames: 5 ms, fine enough to see a hit's attack against the beat.</summary>
+    private const int WaveformFrameRate = 200;
+
     private const double LoudPercentile = 0.995;
     private const double QuietPercentile = 0.05;
 
@@ -74,7 +77,7 @@ public static class SongAnalyzer
             Convert.ToBase64String(Scale(picker.Thresholds(envelope), 0.0, loud)),
             Round(picker.MinSeparationMs(analysis.PrimarySegment.Bpm), 2));
 
-        return new AnalysisReport(Round(audio.DurationSeconds * 1000.0, 1), timing, strength, Spectrum(spectrum), onsets, Peaks: peaks);
+        return new AnalysisReport(Round(audio.DurationSeconds * 1000.0, 1), timing, strength, Spectrum(spectrum), onsets, Peaks: peaks, Waveform: Waveform(audio));
     }
 
     /// <summary>Each band on a log scale, from its own quiet (5th percentile) to its own loud (99.5th), one byte a value.</summary>
@@ -102,6 +105,56 @@ public static class SongAnalyzer
             Round(binHz, 2),
             spectrum.SampleRate / 2.0,
             Convert.ToBase64String(values));
+    }
+
+    /// <summary>
+    /// Each frame's lowest and highest sample, against the song's peak: its 99.99th percentile, so a few overs (a decoded
+    /// MP3 goes past 1 between samples) don't shrink the rest.
+    /// </summary>
+    private static AnalysisWaveform Waveform(MonoAudio audio)
+    {
+        var samples = audio.AsSpan();
+        var peak = PeakLevel(samples);
+        var frames = (int)Math.Ceiling((double)samples.Length * WaveformFrameRate / audio.SampleRate);
+        var values = new byte[frames * 2];
+        static byte Level(float v, float peak) => (byte)Math.Round(Math.Clamp(v / peak, -1f, 1f) * 127f + 128f);
+        for (var f = 0; f < frames; f++)
+        {
+            var from = (int)((long)f * audio.SampleRate / WaveformFrameRate);
+            var to = Math.Min(samples.Length, (int)((long)(f + 1) * audio.SampleRate / WaveformFrameRate));
+            var low = 0f;
+            var high = 0f;
+            for (var i = from; i < to; i++)
+            {
+                low = Math.Min(low, samples[i]);
+                high = Math.Max(high, samples[i]);
+            }
+            values[2 * f] = Level(low, peak);
+            values[2 * f + 1] = Level(high, peak);
+        }
+        return new AnalysisWaveform(WaveformFrameRate, Convert.ToBase64String(values));
+    }
+
+    /// <summary>The 99.99th percentile of the samples' size, from a histogram (sorting millions of samples is slow).</summary>
+    private static float PeakLevel(ReadOnlySpan<float> samples)
+    {
+        var loudest = 0f;
+        foreach (var sample in samples)
+            loudest = Math.Max(loudest, Math.Abs(sample));
+        if (loudest <= 0f)
+            return 1e-9f;
+        const int bins = 4096;
+        var counts = new int[bins];
+        foreach (var sample in samples)
+            counts[Math.Min(bins - 1, (int)(Math.Abs(sample) / loudest * bins))]++;
+        var above = (long)(samples.Length * 0.0001);
+        for (var bin = bins - 1; bin > 0; bin--)
+        {
+            above -= counts[bin];
+            if (above < 0)
+                return Math.Max(1e-9f, (bin + 1f) / bins * loudest);
+        }
+        return loudest;
     }
 
     /// <summary>The envelope's highest frame within one frame of <paramref name="timeMs"/>: the onset's peak.</summary>

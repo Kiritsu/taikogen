@@ -386,6 +386,8 @@
             strength: { rate: raw.strength.frameRate, first: raw.strength.firstMs, values: bytes(raw.strength.values) },
             // the bar each frame's peak had to clear to be an onset, on the strength's scale (older agents: none)
             peaks: raw.peaks ? { threshold: bytes(raw.peaks.threshold), separation: raw.peaks.separationMs } : null,
+            // each frame's lowest and highest sample, 128 for silence (older agents: none)
+            waveform: raw.waveform ? { rate: raw.waveform.frameRate, values: bytes(raw.waveform.values) } : null,
             spectrum: { rate: raw.spectrum.frameRate, first: raw.spectrum.firstMs, bands: raw.spectrum.bands, values: bytes(raw.spectrum.values) },
             onsets,                                                     // sorted by where they're drawn (snapAll)
             byTime: [...onsets].sort((a, b) => a.time - b.time),       // sorted by when they were heard
@@ -1326,18 +1328,20 @@
     // Lanes of the timeline, top to bottom ([top, bottom] each), laid out for what there is to show.
     let lanes = {};
     let fine = [0, 0]; // where the beat's subdivisions are drawn: down through the lanes of single hits
-    const laneSizes = { ruler: 20, spectrum: 100, strength: 90, onsets: 84, map: 60, timing: 112 };
+    const laneSizes = { ruler: 20, waveform: 56, spectrum: 100, strength: 90, onsets: 84, map: 60, timing: 112 };
 
     function layout() {
-        const order = ['ruler', 'spectrum', 'strength', 'onsets', ...(currentMap() ? ['map'] : []), 'timing'];
+        const wave = report?.waveform && $('show-wave').checked;
+        const order = ['ruler', ...(wave ? ['waveform'] : []), 'spectrum', 'strength', 'onsets', ...(currentMap() ? ['map'] : []), 'timing'];
         $('map-mix').hidden = !currentMap();
+        $('wave-toggle').hidden = !report?.waveform;
         lanes = {};
         let y = 0;
         for (const name of order) {
             lanes[name] = [y, y + laneSizes[name]];
             y += laneSizes[name] + (name === 'ruler' ? 2 : 4);
         }
-        fine = [lanes.spectrum[0], (lanes.map || lanes.onsets)[1]];
+        fine = [(lanes.waveform || lanes.spectrum)[0], (lanes.map || lanes.onsets)[1]];
         timeline.style.height = `${y}px`;
         requestDraw();
     }
@@ -1351,6 +1355,7 @@
 
         drawSpectrum(g, w, pps);
         drawGrid(g, w, h, pps, x);
+        drawWaveform(g, w, pps);
         drawStrength(g, w, pps);
         drawOnsets(g, w, pps, x);
         drawMap(g, w, pps, x);
@@ -1372,6 +1377,7 @@
         // lane names
         g.font = '11px system-ui, sans-serif';
         const names = [
+            ...(lanes.waveform ? [['waveform', lanes.waveform]] : []),
             ['spectrum (low → high)', lanes.spectrum],
             [report.peaks ? 'onset strength — an onset is a peak over the orange bar' : 'onset strength', lanes.strength],
             ['onsets, on their tick', lanes.onsets],
@@ -1399,6 +1405,49 @@
             g.fillRect(x(hover) - 0.5, fine[0], 1, h - fine[0]);
             g.globalAlpha = 1;
         }
+    }
+
+    // The song as the PC decoded it: each column from its lowest to its highest sample, so a hit's attack can be
+    // seen against the beat lines; zoomed in past its 5 ms frames, an outline through them.
+    function drawWaveform(g, w, pps) {
+        const wave = report.waveform;
+        if (!wave || !lanes.waveform)
+            return;
+        const [top, bottom] = lanes.waveform;
+        const mid = (top + bottom) / 2;
+        const half = (bottom - top) / 2 - 2;
+        const y = (v) => mid - ((v - 128) / 127) * half;
+        const values = wave.values;
+        const frames = values.length / 2;
+        const frameMs = 1000 / wave.rate;
+        g.globalAlpha = 0.6;
+        g.fillStyle = colors.text;
+        if (frameMs * pps >= 1.5) {
+            const f0 = Math.max(0, Math.floor(view.start / frameMs) - 1);
+            const f1 = Math.min(frames - 1, Math.ceil((view.start + view.span) / frameMs) + 1);
+            g.beginPath();
+            for (let f = f0; f <= f1; f++)
+                g.lineTo((f * frameMs - view.start) * pps, y(values[2 * f + 1]));
+            for (let f = f1; f >= f0; f--)
+                g.lineTo((f * frameMs - view.start) * pps, y(values[2 * f]));
+            g.closePath();
+            g.fill();
+        } else {
+            for (let c = 0; c < w; c++) {
+                const f0 = Math.max(0, Math.floor((view.start + c / pps) / frameMs));
+                const f1 = Math.min(frames - 1, Math.floor((view.start + (c + 1) / pps) / frameMs));
+                if (f1 < f0)
+                    continue;
+                let low = 255;
+                let high = 0;
+                for (let f = f0; f <= f1; f++) {
+                    low = Math.min(low, values[2 * f]);
+                    high = Math.max(high, values[2 * f + 1]);
+                }
+                g.fillRect(c, y(high), 1, Math.max(1, y(low) - y(high)));
+            }
+        }
+        g.globalAlpha = 1;
     }
 
     function drawSpectrum(g, w, pps) {
@@ -1843,6 +1892,22 @@
     // ---- moving around -------------------------------------------------------------------------------------------
 
     const follow = $('follow');
+
+    // The waveform lane can be put away; the choice is remembered by the browser.
+    try {
+        $('show-wave').checked = localStorage.getItem('taiko.waveform') !== 'off';
+    } catch {
+        // private browsing: shown
+    }
+    $('show-wave').addEventListener('change', () => {
+        try {
+            localStorage.setItem('taiko.waveform', $('show-wave').checked ? 'on' : 'off');
+        } catch {
+            // not remembered
+        }
+        layout();
+        resize();
+    });
 
     function zoom(factor, anchorMs) {
         const anchor = anchorMs ?? (follow.checked ? now() : view.start + view.span / 2);

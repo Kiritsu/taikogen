@@ -11,6 +11,7 @@ namespace TaikoMapper.Remote;
 /// <param name="Onsets">The peaks picked from <paramref name="Strength"/>, each snapped to the beat grid.</param>
 /// <param name="Maps">The beatmaps sent with the song to compare with, in their order; null when none were.</param>
 /// <param name="Peaks">How the onsets were picked from <paramref name="Strength"/> (older agents: null).</param>
+/// <param name="Waveform">The song's waveform, as decoded on the PC (older agents: null).</param>
 public sealed record AnalysisReport(
     double DurationMs,
     AnalysisTiming Timing,
@@ -18,7 +19,16 @@ public sealed record AnalysisReport(
     AnalysisSpectrum Spectrum,
     IReadOnlyList<AnalysisOnset> Onsets,
     IReadOnlyList<AnalysisMap>? Maps = null,
-    AnalysisPeaks? Peaks = null);
+    AnalysisPeaks? Peaks = null,
+    AnalysisWaveform? Waveform = null);
+
+/// <summary>
+/// The song's waveform, as the PC decoded it: the lowest and highest sample of each frame (frame i covers
+/// i · 1000 / <paramref name="FrameRate"/> ms onwards, from the song's start).
+/// </summary>
+/// <param name="Values">Base64, two bytes a frame (its lowest, then its highest sample): 0–255 for −peak…+peak, 128 for
+/// silence, the peak being the song's loudest sample.</param>
+public sealed record AnalysisWaveform(double FrameRate, string Values);
 
 /// <summary>
 /// How the onsets were picked from the onset strength: a frame is an onset when it's a peak above the bar its

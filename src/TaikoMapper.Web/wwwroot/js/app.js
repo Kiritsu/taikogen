@@ -105,14 +105,26 @@
         updateGenerate();
     }
 
-    $('audio').addEventListener('change', (event) => chooseSong(event.target.files[0]));
+    // A song chosen here after one came from the analysis page: that song's timing doesn't fit it.
+    let handedOver = false;
+    function chooseByHand(file) {
+        if (file && handedOver) {
+            handedOver = false;
+            $('bpm').value = '';
+            $('offset').value = '';
+            $('handoff-note').hidden = true;
+        }
+        chooseSong(file);
+    }
+
+    $('audio').addEventListener('change', (event) => chooseByHand(event.target.files[0]));
     const drop = $('drop');
     drop.addEventListener('dragover', (event) => { event.preventDefault(); drop.classList.add('over'); });
     drop.addEventListener('dragleave', () => drop.classList.remove('over'));
     drop.addEventListener('drop', (event) => {
         event.preventDefault();
         drop.classList.remove('over');
-        chooseSong(event.dataTransfer.files[0]);
+        chooseByHand(event.dataTransfer.files[0]);
     });
 
     $('creator').value = storage.get('taiko.creator') || '';
@@ -173,6 +185,20 @@
             return showError('Fill in the title, the artist and the creator.');
         if (request.difficulties.some((d) => !(d.stars >= 0.5 && d.stars <= 15)))
             return showError('Star ratings must be between 0.5 and 15.');
+        const bpmText = $('bpm').value.trim();
+        const offsetText = $('offset').value.trim();
+        if (bpmText) {
+            const bpm = Number(bpmText);
+            if (!(bpm >= 20 && bpm <= 1000))
+                return showError('The BPM must be between 20 and 1000.');
+            request.bpm = bpm;
+        }
+        if (offsetText) {
+            const offset = Number(offsetText);
+            if (!Number.isFinite(offset) || Math.abs(offset) > 3600000)
+                return showError('The offset must be a number of milliseconds within the song.');
+            request.offsetMs = offset;
+        }
         storage.set('taiko.creator', request.creator);
 
         const form = new FormData();
@@ -225,7 +251,12 @@
         job = { id, rows: [], finished: false };
         $('job').hidden = false;
         $('download').hidden = true;
-        $('job-title').textContent = `${request.artist} - ${request.title}`;
+        const timing = [
+            request.bpm != null ? `${+request.bpm.toFixed(2)} BPM` : null,
+            request.offsetMs != null ? `offset ${Math.round(request.offsetMs)} ms` : null,
+        ].filter(Boolean);
+        $('job-title').textContent = `${request.artist} - ${request.title}`
+            + (timing.length ? ` · ${timing.join(', ')} set by hand` : '');
         const body = $('job-difficulties');
         body.replaceChildren();
         for (const difficulty of request.difficulties) {
@@ -335,4 +366,46 @@
         }
     }
     start();
+
+    // ---- from the analysis page ----------------------------------------------------------------------------------
+
+    // The analysis page sends the song it analysed (and the timing it settled on) here: take them, then forget them
+    // from the address so a reload doesn't repeat it.
+    async function takeHandoff() {
+        const query = new URLSearchParams(location.search);
+        if (query.get('from') !== 'analysis')
+            return;
+        history.replaceState(null, '', '/');
+
+        for (const name of ['bpm', 'offset']) {
+            const value = query.get(name);
+            if (value !== null && value.trim() !== '' && Number.isFinite(Number(value))) {
+                $(name).value = value;
+                $('timing').open = true;
+            }
+        }
+
+        let file = null;
+        try {
+            if (typeof window.taikoHandoff !== 'undefined')
+                file = await window.taikoHandoff.take();
+        } catch {
+            file = null;
+        }
+        const timed = $('bpm').value !== '' || $('offset').value !== '';
+        const note = $('handoff-note');
+        note.hidden = false;
+        if (file) {
+            chooseSong(file);
+            handedOver = true;
+            note.textContent = timed
+                ? 'The song and the timing you settled on come from the analysis page.'
+                : 'The song comes from the analysis page; its timing will be detected as it was there.';
+        } else {
+            note.textContent = timed
+                ? 'The timing comes from the analysis page, but the song didn\'t make it: choose it again.'
+                : 'The song didn\'t make it from the analysis page: choose it again.';
+        }
+    }
+    takeHandoff();
 })();

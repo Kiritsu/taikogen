@@ -27,6 +27,9 @@ public static class Protocol
     {
         /// <summary>Analyses songs for the analysis page (<see cref="ToAgent.Analyze"/>).</summary>
         public const string Analysis = "analysis";
+
+        /// <summary>Generates with a BPM and offset set by hand (<see cref="JobRequest.Bpm"/>, <see cref="JobRequest.OffsetMs"/>); an older agent would silently detect them instead.</summary>
+        public const string Timing = "timing";
     }
 
     /// <summary>Hub methods the agent calls on the site.</summary>

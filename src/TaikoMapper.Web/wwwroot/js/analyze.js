@@ -1,6 +1,8 @@
 // The analysis page: sends a song to the person's PC to analyse (the timing, onset detection and grid snapping that
 // generation starts from), then draws the report on a timeline that zooms from the whole song down to single hits,
 // with the song playing from this browser. The PC does the work; the site only passes messages and files along.
+// It also reads the timing for the person (is it right? what would fix it?), lets them try another timing at once,
+// and hands the song and the timing they settle on to the generator page.
 (() => {
     'use strict';
 
@@ -85,8 +87,8 @@
     let song = null;
     let songUrl = null;
     let busy = false;
-    let pending = null; // the analysis waited for: { id }
-    let early = [];     // hub messages that came before the upload's answer said which analysis is ours
+    let pending = null;   // the analysis waited for: { id, request }
+    let early = [];       // hub messages that came before the upload's answer said which analysis is ours
 
     function chooseSong(file) {
         if (!file)
@@ -106,6 +108,9 @@
         $('offset').value = '';
         $('viewer').hidden = true;
         report = null;
+        trial = null;
+        loop = null;
+        looping = false;
         if (canAnalyse())
             analyse();
         updateAnalyse();
@@ -124,6 +129,7 @@
     function updateAnalyse() {
         $('analyse').disabled = !song || busy || !canAnalyse();
         $('analyse').textContent = report ? 'Analyse again' : 'Analyse';
+        $('trial-analyse').disabled = !song || busy || !canAnalyse();
     }
 
     $('analyse').addEventListener('click', () => analyse());
@@ -156,7 +162,7 @@
         setStage('Sending the song to your PC…');
         try {
             const started = await upload('/api/analyses', form);
-            pending = { id: started.jobId };
+            pending = { id: started.jobId, request };
             setStage('Waiting for your PC…');
             // A fast PC may have answered before the upload did.
             const missed = early.filter((m) => m.id === pending.id);
@@ -186,12 +192,12 @@
     }
 
     async function finished(seconds) {
-        const id = pending.id;
+        const { id, request } = pending;
         try {
             const result = await api(`/api/analyses/${id}/result`);
             if (!pending || pending.id !== id)
                 return;
-            load(result);
+            load(result, request);
             setStage(seconds === undefined ? 'Analysed on your PC.' : `Analysed in ${seconds.toFixed(1)} s on your PC.`, 'ok');
         } catch (error) {
             showError(error.message);
@@ -230,6 +236,7 @@
     // ---- the report ----------------------------------------------------------------------------------------------
 
     let report = null; // the report, prepared for drawing (see load)
+    let trial = null;  // a timing being tried by hand before analysing with it: { bpm, offset, segments }
 
     function bytes(base64) {
         const text = atob(base64);
@@ -239,31 +246,50 @@
         return values;
     }
 
-    function load(raw) {
-        const segments = raw.timing.segments.map((s) => ({ start: s.startMs, bpm: s.bpm, meter: s.beatsPerMeasure, beat: 60000 / s.bpm, barBase: 0 }));
+    // Timing sections ready to draw from: { start, bpm, meter } each, in order.
+    function timingOf(list) {
+        const segments = list.map((s) => ({ start: s.start, bpm: s.bpm, meter: s.meter, beat: 60000 / s.bpm, barBase: 0 }));
         for (let i = 1; i < segments.length; i++) {
             const previous = segments[i - 1];
             const bars = (segments[i].start - previous.start) / previous.beat / previous.meter;
             segments[i].barBase = previous.barBase + Math.ceil(bars - 1e-6);
         }
+        return segments;
+    }
+
+    // `request` is the timing set by hand the analysis was asked for: { bpm, offsetMs }, either missing.
+    function load(raw, request = {}) {
         const onsets = raw.onsets.map((o) => ({
-            time: o.timeMs, snapped: o.snappedMs, divisor: o.divisor, residual: o.residualMs, onTick: o.onTick, strength: o.strength,
-            x: o.onTick ? o.snappedMs : o.timeMs, // where it is drawn
+            time: o.timeMs,
+            strength: o.strength,
+            // where the PC snapped it; the fields below are where it sits on the grid shown (the same, but for a trial)
+            analysed: { tick: o.snappedMs, divisor: o.divisor, residual: o.residualMs, onTick: o.onTick },
         }));
-        onsets.sort((a, b) => a.x - b.x);
+        const strengths = onsets.map((o) => o.strength).sort((a, b) => a - b);
         report = {
             raw,
+            request,
             duration: Math.max(raw.durationMs, 1000),
-            segments,
+            segments: timingOf(raw.timing.segments.map((s) => ({ start: s.startMs, bpm: s.bpm, meter: s.beatsPerMeasure }))),
             strength: { rate: raw.strength.frameRate, first: raw.strength.firstMs, values: bytes(raw.strength.values) },
             spectrum: { rate: raw.spectrum.frameRate, first: raw.spectrum.firstMs, bands: raw.spectrum.bands, values: bytes(raw.spectrum.values) },
-            onsets,
-            ticks: onsets.filter((o) => o.onTick).map((o) => ({ time: o.snapped, strength: o.strength })).sort((a, b) => a.time - b.time),
+            onsets,                                                     // sorted by where they're drawn (snapAll)
+            byTime: [...onsets].sort((a, b) => a.time - b.time),       // sorted by when they were heard
+            strongFrom: strengths.length ? strengths[Math.floor(strengths.length / 2)] : 0, // the stronger half of them
+            ticks: [], offs: [], trend: [],
         };
+        trial = null;
+        loop = null;
+        looping = false;
+        snapAll();
         view.start = 0;
         view.span = report.duration;
         $('viewer').hidden = false;
         renderFacts();
+        renderSections();
+        renderTrial();
+        renderVerdict();
+        renderLoop();
         resize();
         updateAnalyse();
     }
@@ -272,8 +298,10 @@
 
     const divisorName = { 1: '1/1', 2: '1/2', 3: '1/3', 4: '1/4', 6: '1/6', 8: '1/8', 12: '1/12', 16: '1/16' };
 
-    function segmentIndexAt(ms) {
-        const segments = report.segments;
+    // The grid shown, clicked and measured against: the analysis's, or the timing being tried.
+    const grid = () => trial ? trial.segments : report.segments;
+
+    function segmentIndexAt(ms, segments = grid()) {
         let index = 0;
         for (let i = 1; i < segments.length && segments[i].start <= ms; i++)
             index = i;
@@ -292,13 +320,14 @@
 
     // "bar 12, beat 3 + 1/4" (the fraction when the time is on a 1/48 tick of the beat).
     function positionText(ms) {
-        const segment = report.segments[segmentIndexAt(ms)];
+        const segments = grid();
+        const segment = segments[segmentIndexAt(ms, segments)];
         const beats = (ms - segment.start) / segment.beat;
         const bar = Math.floor(beats / segment.meter);
         const inBar = beats - bar * segment.meter;
         const beat = Math.floor(inBar);
         const tick = Math.round((inBar - beat) * 48);
-        if (ms < report.segments[0].start - 1)
+        if (ms < segments[0].start - 1)
             return 'before the first beat';
         let text = `bar ${segment.barBase + bar + 1}, beat ${beat + 1}`;
         const g = gcd(tick, 48);
@@ -306,6 +335,355 @@
             text += ` + ${tick / g}/${48 / g}`;
         return text;
     }
+
+    const signedMs = (ms) => `${ms > 0 ? '+' : ms < 0 ? '−' : ''}${Math.abs(ms).toFixed(0)} ms`;
+    const bpmText = (bpm) => `${+bpm.toFixed(3)}`;
+
+    // ---- snapping, as the PC does it ------------------------------------------------------------------------------
+
+    // RhythmQuantizer's rule (src/TaikoMapper.Audio/Grid/RhythmQuantizer.cs), for a timing tried here: the nearest tick
+    // of any of these divisors, labelled with the coarsest one it is on, and on the grid within 12 ms of it.
+    const divisors = [1, 2, 3, 4, 6, 8, 12, 16];
+    const onTickMs = 12;
+
+    function snap(o, segment) {
+        const beats = (o.time - segment.start) / segment.beat;
+        let best = Infinity;
+        let tickBeat = 0;
+        let divisor = 1;
+        for (const d of divisors) {
+            const at = Math.round(beats * d) / d;
+            const distance = Math.abs(beats - at);
+            if (distance < best - 1e-9) {
+                best = distance;
+                tickBeat = at;
+                divisor = d;
+            }
+        }
+        o.tick = segment.start + tickBeat * segment.beat;
+        o.divisor = divisor;
+        o.residual = o.time - o.tick;
+        o.onTick = Math.abs(o.residual) <= onTickMs;
+    }
+
+    // ---- reading the timing ----------------------------------------------------------------------------------------
+
+    // The timing is judged by the stronger half of the onsets (kicks, snares, claps: what a beat is felt from) against
+    // the grid's quarter beats, which nearly all of them sit on. Snapping can't show a grid a little off, as the fine
+    // divisors catch every onset within a few ms; the quarter beats can, up to an eighth of a beat either way.
+    // Measured on 400 ranked maps of the corpus with one timing point each, analysed on their human timing (and on it
+    // moved by ±10/±20 ms, half a beat, ±0.01–0.05% BPM). A human offset is itself 3–10 ms from where the onsets put
+    // the beat, so a few ms of shift is no news: a shift of 8 ms or more is found on 13% of ranked maps, 12 ms on 5%.
+    // The detected grid is fitted to the onsets, so on it the shift is about 0: the shift says most about a timing tried
+    // or set by hand. Where the strong hits are scattered (spread over 6 ms, a quarter of songs) it can't be trusted.
+    const landingMs = 1;        // where a strong onset sits from its quarter beat on a well-timed map (median +0.9 ms)
+    const shiftHintMs = 8;      // worth a hint
+    const shiftWarnMs = 12;     // worth saying the grid is off
+    const scatteredMs = 6;      // spread past which a shift or a drift gets no number
+    const driftHintMs = 8;      // first third to last: on 3% of ranked maps
+    const driftWarnMs = 12;     // on 1.5%
+    const driftLinearMs = 20;   // past this, the quarter beats wrap and the drift's size and sign are lost
+    const offbeatRatio = 1.25;  // the strong hits favour the half beat this much: on 2.5% of ranked maps, on 75% moved by half a beat
+    const minStrong = 30;       // strong onsets needed to say anything
+
+    const weightOf = (o) => Math.min(o.strength, 1.5) ** 2;
+
+    // How early (−) or late (+) an onset is from the nearest quarter beat, less where strong onsets usually sit.
+    function quarterError(ms, segment) {
+        const quarter = segment.beat / 4;
+        return ms - (segment.start + Math.round((ms - segment.start) / quarter) * quarter) - landingMs;
+    }
+
+    function weightedMedian(items, value) {
+        const sorted = items.map((item) => [value(item), weightOf(item)]).sort((a, b) => a[0] - b[0]);
+        const total = sorted.reduce((sum, [, w]) => sum + w, 0);
+        let sum = 0;
+        for (const [v, w] of sorted) {
+            sum += w;
+            if (sum >= total / 2)
+                return v;
+        }
+        return NaN;
+    }
+
+    // Puts every onset on the grid shown (the PC's snaps for the analysis's grid, the same rule here for a trial), and
+    // measures each against its quarter beats.
+    function snapAll() {
+        const segments = grid();
+        for (const o of report.onsets) {
+            const segment = segments[segmentIndexAt(o.time, segments)];
+            if (trial)
+                snap(o, segment);
+            else
+                Object.assign(o, o.analysed);
+            o.x = o.onTick ? o.tick : o.time;
+            o.err = quarterError(o.time, segment);
+        }
+        report.onsets.sort((a, b) => a.x - b.x);
+        report.ticks = report.onsets.filter((o) => o.onTick).map((o) => ({ time: o.tick, strength: o.strength })).sort((a, b) => a.time - b.time);
+        report.offs = report.byTime.filter((o) => !o.onTick);
+        report.trend = trend();
+    }
+
+    // The strong onsets' error over time: a weighted median over 4 seconds, every quarter of a second.
+    function trend() {
+        const strong = report.byTime.filter((o) => o.strength >= report.strongFrom);
+        const points = [];
+        if (strong.length < 6)
+            return points;
+        let lo = 0;
+        let hi = 0;
+        for (let t = strong[0].time; t <= strong[strong.length - 1].time; t += 250) {
+            while (lo < strong.length && strong[lo].time < t - 2000) lo++;
+            while (hi < strong.length && strong[hi].time <= t + 2000) hi++;
+            points.push({ t, err: hi - lo >= 6 ? weightedMedian(strong.slice(lo, hi), (o) => o.err) : null });
+        }
+        return points;
+    }
+
+    // Per timing section of the grid shown: how its strong onsets sit (see above), and how many onsets are on the grid.
+    function measure() {
+        const segments = grid();
+        const sections = segments.map((segment, index) => ({ index, segment, onsets: 0, onTick: 0, strong: [] }));
+        for (const o of report.byTime) {
+            const section = sections[segmentIndexAt(o.time, segments)];
+            section.onsets++;
+            if (o.onTick)
+                section.onTick++;
+            if (o.strength >= report.strongFrom)
+                section.strong.push(o);
+        }
+        for (const section of sections) {
+            const { segment, strong } = section;
+            if (strong.length < minStrong)
+                continue;
+            section.shift = weightedMedian(strong, (o) => o.err);
+            section.spread = weightedMedian(strong, (o) => Math.abs(o.err - section.shift));
+
+            // Drift: the first third against the last; a straight line through them is the tempo and offset to try.
+            const first = strong[0].time;
+            const third = (strong[strong.length - 1].time - first) / 3;
+            const early = strong.filter((o) => o.time <= first + third);
+            const late = strong.filter((o) => o.time >= first + 2 * third);
+            if (early.length >= 15 && late.length >= 15 && third > 0) {
+                const from = weightedMedian(early, (o) => o.err);
+                const to = weightedMedian(late, (o) => o.err);
+                const slope = (to - from) / (2 * third); // ms of error per ms of song, between the thirds' middles
+                section.drift = to - from;
+                section.fit = {
+                    bpm: segment.bpm / (1 + slope),
+                    offset: segment.start + from - slope * (first + third / 2 - segment.start),
+                };
+            }
+
+            // On the beat or on the half beat: the stronger onsets' weight on each.
+            let on = 0;
+            let half = 0;
+            for (const o of strong) {
+                const quarter = ((Math.round((o.time - segment.start) / segment.beat * 4) % 4) + 4) % 4;
+                if (quarter === 0) on += weightOf(o);
+                else if (quarter === 2) half += weightOf(o);
+            }
+            section.offbeat = on > 0 ? half / on : half > 0 ? Infinity : 0;
+        }
+        return sections;
+    }
+
+    // What the timing looks like, in words, with a fix to try for each problem found.
+    function renderVerdict() {
+        const box = $('verdict');
+        box.replaceChildren();
+        const segments = grid();
+        const sections = measure();
+        const items = []; // { warn, text, fix: { label, bpm, offset } }
+        const onsets = report.onsets.length;
+        const onTick = report.onsets.filter((o) => o.onTick).length;
+        const onGrid = onsets ? onTick / onsets : 0;
+        const timing = report.raw.timing;
+
+        if (segments.length === 1) {
+            const section = sections[0];
+            const segment = section.segment;
+            if (section.shift === undefined) {
+                items.push({ text: `Too few clear hits (${section.strong.length}) to measure the timing: listen to it with the beat clicks.` });
+            } else {
+                const clear = section.spread <= scatteredMs;
+                if (section.offbeat >= offbeatRatio)
+                    items.push({
+                        warn: true,
+                        text: 'The strongest hits fall between the beats more than on them: the grid may be half a beat off (or the song leans on its off-beats).',
+                        fix: { label: 'Try half a beat later', bpm: segment.bpm, offset: segment.start + segment.beat / 2 },
+                    });
+                const drift = section.drift ?? 0;
+                const shift = section.shift;
+                const worth = Math.abs(drift) >= driftHintMs || Math.abs(shift) >= shiftHintMs;
+                if (Math.abs(drift) >= driftHintMs) {
+                    const exact = clear && Math.abs(drift) < driftLinearMs;
+                    items.push({
+                        warn: Math.abs(drift) >= driftWarnMs,
+                        text: exact
+                            ? `The hits drift ${Math.abs(drift).toFixed(0)} ms ${drift > 0 ? 'later' : 'earlier'} on the grid from the start of the song to the end: the tempo is a little ${drift > 0 ? 'fast' : 'slow'}.`
+                            : 'The hits slide along the grid over the song: the tempo looks off. Listen with the beat clicks and nudge the BPM.',
+                        fix: exact ? { label: `Try ${bpmText(section.fit.bpm)} BPM from ${Math.round(section.fit.offset)} ms`, bpm: section.fit.bpm, offset: Math.round(section.fit.offset) } : null,
+                    });
+                } else if (Math.abs(shift) >= shiftHintMs) {
+                    const first = Math.round(segment.start + shift);
+                    items.push({
+                        warn: Math.abs(shift) >= shiftWarnMs,
+                        text: clear
+                            ? `The hits land ${Math.abs(shift).toFixed(0)} ms ${shift > 0 ? 'late' : 'early'} on the grid: the first beat is probably nearer ${first} ms.`
+                            : `The hits land about ${Math.abs(shift).toFixed(0)} ms ${shift > 0 ? 'late' : 'early'} on the grid, but they're too scattered to say exactly: listen with the beat clicks.`,
+                        fix: clear ? { label: `Try ${first} ms`, bpm: segment.bpm, offset: first } : null,
+                    });
+                }
+                if (!clear && !worth)
+                    items.push({ text: `The strong hits are scattered (±${section.spread.toFixed(0)} ms), so they can't pin the beat down to a few ms: trust your ears here.` });
+            }
+        } else {
+            for (const section of sections) {
+                const from = `section ${section.index + 1} (from ${clockText(section.segment.start).replace(/\.\d+$/, '')})`;
+                if (section.shift !== undefined && Math.abs(section.shift) >= shiftHintMs)
+                    items.push({
+                        warn: Math.abs(section.shift) >= shiftWarnMs,
+                        text: `In ${from}, the hits land ${Math.abs(section.shift).toFixed(0)} ms ${section.shift > 0 ? 'late' : 'early'} on the grid.`,
+                    });
+                if (section.offbeat !== undefined && section.offbeat >= offbeatRatio)
+                    items.push({ warn: true, text: `In ${from}, the strongest hits fall between the beats more than on them: half a beat off?` });
+                if (section.shift === undefined)
+                    items.push({ text: `${from[0].toUpperCase()}${from.slice(1)}, at ${+section.segment.bpm.toFixed(2)} BPM, has too few clear hits to judge: listen to it with the beat clicks.` });
+            }
+        }
+        if (onsets >= 50 && onGrid < 0.6)
+            items.push({ warn: true, text: `Only ${Math.round(onGrid * 100)}% of the onsets sit on the grid: the tempo may be wrong, or the song changes tempo or is played freely.` });
+
+        if (!trial) {
+            // Tempo detection's usual mistake is half or double the tempo: say when it nearly chose one.
+            const detected = report.segments[0].bpm;
+            const rival = timing.bpmOverridden ? null : timing.candidates.slice(1).find((c) =>
+                c.strength >= 0.85 && [2, 0.5, 1.5, 2 / 3].some((k) => Math.abs(c.bpm / (detected * k) - 1) < 0.02));
+            if (rival)
+                items.push({
+                    text: `The tempo detection nearly chose ${bpmText(rival.bpm)} BPM: listen with the beat clicks.`,
+                    fix: { label: `Try ${bpmText(rival.bpm)} BPM`, bpm: rival.bpm, offset: report.segments[0].start },
+                });
+            else if (!timing.bpmOverridden && timing.confidence < 0.5)
+                items.push({ text: `The tempo detection wasn't sure (${Math.round(timing.confidence * 100)}%): listen with the beat clicks.` });
+        }
+
+        const warn = items.some((item) => item.warn);
+        box.className = `verdict${warn ? ' warn' : ''}`;
+        const headline = document.createElement('p');
+        headline.className = 'headline';
+        const subject = trial ? 'With this timing, the grid' : 'The timing';
+        const scattered = sections.some((s) => s.spread > scatteredMs);
+        headline.textContent = warn ? `${subject} may be off.` : scattered ? `${subject} looks about right.` : `${subject} looks right.`;
+        box.append(headline);
+
+        const spreads = sections.filter((s) => s.spread !== undefined);
+        if (spreads.length) {
+            const spread = Math.max(...spreads.map((s) => s.spread));
+            const detail = document.createElement('p');
+            detail.className = 'detail';
+            detail.textContent = `The strong hits are steady to ±${spread.toFixed(0)} ms (half of them closer); ${Math.round(onGrid * 100)}% of the onsets are on the grid.`;
+            box.append(detail);
+        }
+        if (items.length) {
+            const list = document.createElement('ul');
+            for (const item of items) {
+                const li = document.createElement('li');
+                li.className = item.warn ? 'warn' : 'info';
+                li.append(item.text);
+                if (item.fix) {
+                    const chip = document.createElement('button');
+                    chip.type = 'button';
+                    chip.className = 'chip';
+                    chip.textContent = item.fix.label;
+                    chip.addEventListener('click', () => tryTiming(item.fix.bpm, item.fix.offset));
+                    li.append(chip);
+                }
+                list.append(li);
+            }
+            box.append(list);
+        }
+    }
+
+    // ---- trying another timing -------------------------------------------------------------------------------------
+
+    // Timing set by hand is one tempo for the whole song (as the analysis takes it): the grid, the clicks, the snaps
+    // and the verdict follow it at once, before analysing with it.
+    function tryTiming(bpm, offset) {
+        if (!report || !(bpm >= 20 && bpm <= 1000) || !Number.isFinite(offset))
+            return renderTrial();
+        bpm = Math.round(bpm * 1000) / 1000;
+        offset = Math.round(offset * 100) / 100;
+        const base = report.segments[0];
+        const same = report.segments.length === 1 && Math.abs(bpm - base.bpm) < 1e-6 && Math.abs(offset - base.start) < 0.005;
+        trial = same ? null : { bpm, offset, segments: timingOf([{ start: offset, bpm, meter: base.meter }]) };
+        snapAll();
+        renderTrial();
+        renderVerdict();
+        resetClicks();
+        requestDraw();
+    }
+
+    const tried = () => trial ?? { bpm: report.segments[0].bpm, offset: report.segments[0].start };
+
+    function renderTrial() {
+        const current = tried();
+        $('trial-bpm').value = bpmText(current.bpm);
+        $('trial-offset').value = `${+current.offset.toFixed(2)}`;
+        $('trial-bar').classList.toggle('trying', !!trial);
+        $('trial-reset').hidden = !trial;
+        $('trial-analyse').hidden = !trial;
+        const note = $('trial-note');
+        note.hidden = !trial;
+        note.textContent = 'Trying this timing: the grid, the clicks and the bottom lane follow it, and the onsets are snapped to it here as your PC would. Analyse with it to see exactly what the mapper gets.'
+            + (report.segments.length > 1 ? ` Timing set by hand is one tempo for the whole song, where the analysis found ${report.segments.length} sections.` : '');
+        const request = report.request;
+        $('to-generate').textContent = trial || request.bpm !== undefined || request.offsetMs !== undefined
+            ? 'Generate with this timing →'
+            : 'Generate a mapset from this song →';
+    }
+
+    for (const button of document.querySelectorAll('#trial-bar [data-bpm], #trial-bar [data-offset]')) {
+        button.addEventListener('click', () => {
+            const current = tried();
+            tryTiming(current.bpm + Number(button.dataset.bpm || 0), current.offset + Number(button.dataset.offset || 0));
+        });
+    }
+    $('trial-bpm').addEventListener('change', () => tryTiming(Number($('trial-bpm').value), tried().offset));
+    $('trial-offset').addEventListener('change', () => tryTiming(tried().bpm, Number($('trial-offset').value)));
+    $('trial-reset').addEventListener('click', () => {
+        trial = null;
+        snapAll();
+        renderTrial();
+        renderVerdict();
+        resetClicks();
+        requestDraw();
+    });
+    $('trial-analyse').addEventListener('click', () => {
+        const current = tried();
+        $('bpm').value = bpmText(current.bpm);
+        $('offset').value = `${+current.offset.toFixed(2)}`;
+        analyse();
+    });
+
+    // The generator page, with this song and the timing settled on here: a trial, or what this analysis was asked
+    // for. Detected timing isn't passed on: the generator detects it the same way, sections and all.
+    $('to-generate').addEventListener('click', async () => {
+        const query = new URLSearchParams({ from: 'analysis' });
+        const timing = trial ? { bpm: trial.bpm, offsetMs: trial.offset } : report.request;
+        if (timing.bpm !== undefined)
+            query.set('bpm', bpmText(timing.bpm));
+        if (timing.offsetMs !== undefined)
+            query.set('offset', `${+timing.offsetMs.toFixed(2)}`);
+        try {
+            await window.taikoHandoff.put(song);
+        } catch {
+            // no IndexedDB here: the generator page asks for the song again
+        }
+        location.href = `/?${query}`;
+    });
 
     // ---- facts ---------------------------------------------------------------------------------------------------
 
@@ -350,32 +728,31 @@
             { bpm: detected / 2, label: `half: ${+(detected / 2).toFixed(2)}` },
             { bpm: detected * 2, label: `double: ${+(detected * 2).toFixed(2)}` },
         ].filter((t) => t.bpm >= 20 && t.bpm <= 1000);
-        const box = fact('Try another tempo', null, 'Fills in the BPM to analyse again with.');
+        const box = fact('Try another tempo', null, 'Puts the grid at that tempo, from the same first beat.');
         for (const tempo of tempos) {
             const chip = document.createElement('button');
             chip.type = 'button';
             chip.className = 'chip';
             chip.textContent = tempo.label;
             chip.addEventListener('click', () => {
-                $('bpm').value = +tempo.bpm.toFixed(2);
-                $('timing').open = true;
-                $('song-card').scrollIntoView({ behavior: 'smooth' });
+                tryTiming(tempo.bpm, report.segments[0].start);
+                $('verdict').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             });
             box.append(chip);
         }
         facts.append(box);
 
-        const onsets = report.onsets;
-        const onTick = onsets.filter((o) => o.onTick);
+        const analysed = report.onsets.map((o) => o.analysed);
+        const onTick = analysed.filter((o) => o.onTick);
         const meanResidual = onTick.length ? onTick.reduce((sum, o) => sum + Math.abs(o.residual), 0) / onTick.length : 0;
-        facts.append(fact('Onsets', `${onsets.length}`,
-            `${onsets.length ? Math.round(onTick.length / onsets.length * 100) : 0}% on the grid, ${meanResidual.toFixed(1)} ms from their tick on average`));
+        facts.append(fact('Onsets', `${analysed.length}`,
+            `${analysed.length ? Math.round(onTick.length / analysed.length * 100) : 0}% on the grid, ${meanResidual.toFixed(1)} ms from their tick on average`));
 
         const snaps = fact('Where they snapped', null, null);
         const table = document.createElement('div');
         table.className = 'snaps';
         const counts = [1, 2, 4, 8, 16, 3, 6, 12].map((d) => ({ label: divisorName[d], color: `var(--snap-${d})`, count: onTick.filter((o) => o.divisor === d).length }));
-        counts.push({ label: 'off', color: 'var(--off)', count: onsets.length - onTick.length });
+        counts.push({ label: 'off', color: 'var(--off)', count: analysed.length - onTick.length });
         const most = Math.max(1, ...counts.map((c) => c.count));
         for (const c of counts) {
             const label = document.createElement('span');
@@ -395,6 +772,63 @@
         facts.append(fact('Length', clockText(raw.durationMs).replace(/\.\d+$/, ''), null));
     }
 
+    // The analysis's timing sections, when it found several: where each starts, its tempo, and how its onsets sit.
+    function renderSections() {
+        const box = $('sections');
+        box.replaceChildren();
+        box.hidden = report.segments.length < 2;
+        if (box.hidden)
+            return;
+        const title = document.createElement('h3');
+        title.textContent = 'Timing sections (click one to go there)';
+        const table = document.createElement('table');
+        table.innerHTML = '<thead><tr><th>Section</th><th>Starts</th><th>Bar</th><th>BPM</th><th>Beats a bar</th><th>Onsets</th><th>On the grid</th><th>Strong hits land</th><th></th></tr></thead>';
+        const body = document.createElement('tbody');
+        for (const section of measure()) {
+            const s = section.segment;
+            const row = document.createElement('tr');
+            const cells = [
+                `${section.index + 1}`,
+                clockText(s.start),
+                `${s.barBase + 1}`,
+                `${+s.bpm.toFixed(3)}`,
+                `${s.meter}`,
+                `${section.onsets}`,
+                section.onsets ? `${Math.round(section.onTick / section.onsets * 100)}%` : '—',
+                section.shift === undefined ? 'too few to tell' : section.shift === 0 ? 'on time' : `${signedMs(section.shift)} (${section.shift > 0 ? 'late' : 'early'})`,
+            ];
+            for (const text of cells) {
+                const cell = document.createElement('td');
+                cell.textContent = text;
+                row.append(cell);
+            }
+            if (section.shift !== undefined && Math.abs(section.shift) >= shiftHintMs)
+                row.lastChild.className = 'warn';
+            // This section's tempo and beat for the whole song (from its first beat after the song's start), as a trial.
+            const whole = document.createElement('td');
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'chip';
+            chip.textContent = 'Try for the whole song';
+            chip.addEventListener('click', (event) => {
+                event.stopPropagation();
+                tryTiming(s.bpm, s.start - Math.floor(s.start / s.beat) * s.beat);
+                $('verdict').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            });
+            whole.append(chip);
+            row.append(whole);
+            row.addEventListener('click', () => {
+                follow.checked = false;
+                view.start = s.start - view.span * 0.1;
+                clampView();
+                seek(s.start);
+            });
+            body.append(row);
+        }
+        table.append(body);
+        box.append(title, table);
+    }
+
     // ---- drawing -------------------------------------------------------------------------------------------------
 
     const view = { start: 0, span: 10000 };
@@ -410,7 +844,7 @@
         const get = (name) => style.getPropertyValue(name).trim();
         colors = {
             text: get('--text'), muted: get('--muted'), border: get('--border'), card: get('--card'), input: get('--input'),
-            curve: get('--curve'), off: get('--off'), accent: get('--accent'),
+            curve: get('--curve'), off: get('--off'), accent: get('--accent'), kat: get('--accent-2'), warn: get('--warn'),
             snap: { 1: get('--snap-1'), 2: get('--snap-2'), 3: get('--snap-3'), 4: get('--snap-4'), 6: get('--snap-6'), 8: get('--snap-8'), 12: get('--snap-12'), 16: get('--snap-16') },
         };
         overviewImage = null;
@@ -526,9 +960,14 @@
         g.drawImage(overviewImage, 0, 0, w, h);
 
         const x = (ms) => (ms / report.duration) * w;
+        if (loop) {
+            g.globalAlpha = looping ? 0.25 : 0.12;
+            g.fillStyle = colors.kat;
+            g.fillRect(x(loop.start), 0, Math.max(2, x(loop.end) - x(loop.start)), h);
+        }
         g.strokeStyle = colors.muted;
         g.globalAlpha = 0.8;
-        for (const segment of report.segments.slice(1)) {
+        for (const segment of grid().slice(1)) {
             g.beginPath();
             g.moveTo(x(segment.start) + 0.5, 0);
             g.lineTo(x(segment.start) + 0.5, h);
@@ -545,7 +984,7 @@
     }
 
     // Lanes of the timeline, top to bottom.
-    const lanes = { ruler: [0, 20], spectrum: [22, 132], strength: [136, 246], onsets: [250, 334] };
+    const lanes = { ruler: [0, 20], spectrum: [22, 122], strength: [126, 216], onsets: [220, 304], timing: [308, 420] };
 
     function drawTimeline() {
         const { g, w, h } = fit(timeline);
@@ -557,10 +996,30 @@
         drawGrid(g, w, h, pps, x);
         drawStrength(g, w, pps);
         drawOnsets(g, w, pps, x);
+        drawTiming(g, w, x);
+
+        if (loop) {
+            const a = x(loop.start);
+            const b = x(loop.end);
+            g.fillStyle = colors.kat;
+            g.globalAlpha = looping ? 0.09 : 0.045;
+            g.fillRect(a, 0, b - a, h);
+            g.globalAlpha = looping ? 0.9 : 0.45;
+            g.fillRect(a, 0, b - a, 3);
+            g.fillRect(a - 1, 0, 2, h);
+            g.fillRect(b - 1, 0, 2, h);
+            g.globalAlpha = 1;
+        }
 
         // lane names
         g.font = '11px system-ui, sans-serif';
-        for (const [name, [top]] of [['spectrum (low → high)', lanes.spectrum], ['onset strength', lanes.strength], ['onsets, on their tick', lanes.onsets]]) {
+        const names = [
+            ['spectrum (low → high)', lanes.spectrum],
+            ['onset strength', lanes.strength],
+            ['onsets, on their tick', lanes.onsets],
+            ['timing: onsets against the quarter beats (late ↑ early ↓)', lanes.timing],
+        ];
+        for (const [name, [top]] of names) {
             const width = g.measureText(name).width + 8;
             g.globalAlpha = 0.75;
             g.fillStyle = colors.input;
@@ -622,7 +1081,7 @@
         const top = lanes.spectrum[0];
         const end = view.start + view.span;
         g.font = '11px system-ui, sans-serif';
-        const segments = report.segments;
+        const segments = grid();
         for (let i = 0; i < segments.length; i++) {
             const s = segments[i];
             const from = Math.max(view.start, i === 0 ? -Infinity : s.start);
@@ -651,7 +1110,7 @@
                                 continue;
                             const st = t + (k * s.beat) / d;
                             if (st < from || st > to) continue;
-                            line(g, x(st), top, h, colors.snap[d], d % 3 === 0 ? 0.55 : 0.45, 1, d % 3 === 0);
+                            line(g, x(st), top, lanes.onsets[1], colors.snap[d], d % 3 === 0 ? 0.55 : 0.45, 1, d % 3 === 0);
                         }
                     }
                 }
@@ -728,17 +1187,19 @@
         g.globalAlpha = 1;
     }
 
-    // The first onset drawn at or after `ms` (onsets are sorted by where they're drawn).
-    function firstOnsetFrom(ms) {
-        const onsets = report.onsets;
+    // The first onset in `list` at or after `ms`, by `key` (the list sorted by it).
+    function firstFrom(list, ms, key) {
         let lo = 0;
-        let hi = onsets.length;
+        let hi = list.length;
         while (lo < hi) {
             const mid = (lo + hi) >> 1;
-            if (onsets[mid].x < ms) lo = mid + 1; else hi = mid;
+            if (list[mid][key] < ms) lo = mid + 1; else hi = mid;
         }
         return lo;
     }
+
+    // The first onset drawn at or after `ms` (onsets are sorted by where they're drawn).
+    const firstOnsetFrom = (ms) => firstFrom(report.onsets, ms, 'x');
 
     function drawOnsets(g, w, pps, x) {
         const [top, bottom] = lanes.onsets;
@@ -787,6 +1248,70 @@
         g.globalAlpha = 1;
     }
 
+    // Each onset's error against the quarter beats, and the strong ones' trend: flat on the middle line when the grid is
+    // right, off it when the offset is, sloping when the tempo is. ±30 ms fills the lane (less when an eighth of a beat
+    // is less), so a few ms read; what's further sits on the edge (eighth notes, triplets: not the beat's business).
+    function drawTiming(g, w, x) {
+        const [top, bottom] = lanes.timing;
+        const middle = (top + bottom) / 2 + 6;
+        const half = (bottom - top) / 2 - 10;
+        const segments = grid();
+        const range = Math.min(30, segments[segmentIndexAt(view.start + view.span / 2, segments)].beat / 8);
+        const y = (ms) => middle - Math.max(-1, Math.min(1, ms / range)) * half;
+
+        g.font = '10px system-ui, sans-serif';
+        for (const ms of [-20, -10, 10, 20]) {
+            if (Math.abs(ms) >= range)
+                continue;
+            g.globalAlpha = Math.abs(ms) === 10 ? 0.6 : 0.4;
+            g.strokeStyle = colors.border;
+            g.setLineDash([2, 4]);
+            g.beginPath();
+            g.moveTo(0, Math.round(y(ms)) + 0.5);
+            g.lineTo(w, Math.round(y(ms)) + 0.5);
+            g.stroke();
+            g.setLineDash([]);
+            g.globalAlpha = 0.9;
+            g.fillStyle = colors.muted;
+            g.fillText(signedMs(ms), w - 42, y(ms) + (ms > 0 ? -2 : 9));
+        }
+        g.globalAlpha = 0.7;
+        g.fillStyle = colors.muted;
+        g.fillRect(0, Math.round(middle), w, 1);
+
+        const byTime = report.byTime;
+        const from = firstFrom(byTime, view.start - 50, 'time');
+        const to = firstFrom(byTime, view.start + view.span + 50, 'time');
+        for (let i = from; i < to; i++) {
+            const o = byTime[i];
+            const strong = o.strength >= report.strongFrom;
+            const strength = Math.min(1, o.strength);
+            g.globalAlpha = strong ? 0.35 + 0.6 * strength : 0.22;
+            g.fillStyle = o.onTick ? colors.snap[o.divisor] || colors.off : colors.off;
+            g.beginPath();
+            g.arc(x(o.time), y(o.err), strong ? 1.6 + 2.2 * Math.sqrt(strength) : 1.3, 0, Math.PI * 2);
+            g.fill();
+        }
+
+        // the strong onsets' trend
+        g.globalAlpha = 0.8;
+        g.strokeStyle = colors.text;
+        g.lineWidth = 1.75;
+        g.beginPath();
+        let drawing = false;
+        for (const point of report.trend) {
+            if (point.t < view.start - 2500 || point.t > view.start + view.span + 2500 || point.err === null) {
+                drawing = false;
+                continue;
+            }
+            if (drawing) g.lineTo(x(point.t), y(point.err));
+            else g.moveTo(x(point.t), y(point.err));
+            drawing = true;
+        }
+        g.stroke();
+        g.globalAlpha = 1;
+    }
+
     function nearestOnset(ms, withinMs) {
         const onsets = report.onsets;
         const i = firstOnsetFrom(ms);
@@ -799,6 +1324,14 @@
         return best;
     }
 
+    function trendAt(ms) {
+        const points = report.trend;
+        if (!points.length)
+            return null;
+        const i = Math.round((ms - points[0].t) / 250);
+        return points[i]?.err ?? null;
+    }
+
     function readout(ms, hovering) {
         const parts = [clockText(ms), positionText(ms)];
         if (hovering) {
@@ -809,6 +1342,9 @@
                     ? `onset on ${divisorName[onset.divisor]}, strength ${Math.round(onset.strength * 100)}%, heard ${late}`
                     : `onset off the grid (heard ${late} for its nearest ${divisorName[onset.divisor]} tick), strength ${Math.round(onset.strength * 100)}%`);
             }
+            const local = trendAt(ms);
+            if (local !== null)
+                parts.push(`strong hits here: ${signedMs(local)}`);
         }
         return parts.join(' · ');
     }
@@ -848,6 +1384,7 @@
         const rect = canvas.getBoundingClientRect();
         return view.start + ((event.clientX - rect.left) / rect.width) * view.span;
     };
+    const onRuler = (event) => event.clientY - timeline.getBoundingClientRect().top <= lanes.ruler[1] + 2;
 
     timeline.addEventListener('wheel', (event) => {
         if (!report) return;
@@ -860,11 +1397,12 @@
             zoom(Math.exp(event.deltaY * pixels * 0.0015), follow.checked && !player.paused ? now() : timeAt(event, timeline));
     }, { passive: false });
 
+    // Dragging along the bar numbers picks a stretch to loop (on the beats, unless Alt is held); elsewhere it pans.
     let drag = null;
     timeline.addEventListener('pointerdown', (event) => {
         if (!report || event.button !== 0) return;
         timeline.focus();
-        drag = { x: event.clientX, start: view.start, moved: false };
+        drag = { x: event.clientX, start: view.start, moved: false, picking: onRuler(event), from: timeAt(event, timeline) };
         timeline.setPointerCapture(event.pointerId);
     });
     timeline.addEventListener('pointermove', (event) => {
@@ -872,20 +1410,31 @@
         if (drag) {
             if (Math.abs(event.clientX - drag.x) > 3) {
                 drag.moved = true;
-                timeline.classList.add('dragging');
-                follow.checked = false;
+                if (!drag.picking) {
+                    timeline.classList.add('dragging');
+                    follow.checked = false;
+                }
             }
-            if (drag.moved) {
+            if (drag.moved && drag.picking) {
+                const a = onBeat(drag.from, event.altKey);
+                const b = onBeat(timeAt(event, timeline), event.altKey);
+                loop = { start: Math.max(0, Math.min(a, b)), end: Math.min(report.duration, Math.max(a, b)) };
+            } else if (drag.moved) {
                 view.start = drag.start - ((event.clientX - drag.x) / timeline.clientWidth) * view.span;
                 clampView();
             }
         }
+        timeline.style.cursor = !drag && onRuler(event) ? 'col-resize' : '';
         hover = timeAt(event, timeline);
         requestDraw();
     });
     timeline.addEventListener('pointerup', (event) => {
         if (drag && !drag.moved)
             seek(timeAt(event, timeline));
+        else if (drag?.picking && loop) {
+            if (loop.end - loop.start >= 50) setLooping(true);
+            else { loop = null; setLooping(false); }
+        }
         drag = null;
         timeline.classList.remove('dragging');
     });
@@ -924,7 +1473,8 @@
 
     // One beat (or bar) of the timing section the playhead is in.
     function step(direction, bars) {
-        const segment = report.segments[segmentIndexAt(now())];
+        const segments = grid();
+        const segment = segments[segmentIndexAt(now(), segments)];
         const length = segment.beat * (bars ? segment.meter : 1);
         const beats = (now() - segment.start) / length;
         const snapped = direction > 0 ? Math.floor(beats + 1e-6) + 1 : Math.ceil(beats - 1e-6) - 1;
@@ -944,11 +1494,62 @@
             case '+': case '=': zoom(0.5); break;
             case '-': case '_': zoom(2); break;
             case 'f': case 'F': follow.checked = !follow.checked; if (follow.checked) keepInView(); requestDraw(); break;
-            case 'Home': seek(0); break;
+            case 'l': case 'L': toggleLoop(); break;
+            case 'Escape': if (!loop) return; loop = null; setLooping(false); break;
+            case 'Home': seek(looping ? loop.start : 0); break;
             default: return;
         }
         event.preventDefault();
     });
+
+    // ---- looping -------------------------------------------------------------------------------------------------
+
+    let loop = null;      // the stretch picked: { start, end } (ms), or null
+    let looping = false;  // playing it over and over
+
+    // The nearest beat of the grid shown, or `ms` itself when `free`.
+    function onBeat(ms, free) {
+        if (free)
+            return ms;
+        const segments = grid();
+        const s = segments[segmentIndexAt(ms, segments)];
+        return s.start + Math.round((ms - s.start) / s.beat) * s.beat;
+    }
+
+    function setLooping(on) {
+        looping = on && !!loop;
+        renderLoop();
+        resetClicks();
+        requestDraw();
+    }
+
+    function renderLoop() {
+        $('loop').classList.toggle('on', looping);
+        $('loop').setAttribute('aria-pressed', String(looping));
+    }
+
+    // Without a stretch picked, what's on screen (on the beats) is looped.
+    function toggleLoop() {
+        if (!loop) {
+            const start = Math.max(0, onBeat(view.start + view.span * 0.02));
+            const end = Math.min(report.duration, onBeat(view.start + view.span * 0.98));
+            if (end - start < 50)
+                return;
+            loop = { start, end };
+            setLooping(true);
+            return;
+        }
+        setLooping(!looping);
+    }
+    $('loop').addEventListener('click', toggleLoop);
+
+    // Back to the stretch's start once past its end (checked every 25 ms while playing, and every frame).
+    function keepLooping() {
+        if (!looping || player.paused || now() < loop.end)
+            return;
+        player.currentTime = loop.start / 1000;
+        resetClicks();
+    }
 
     // ---- playing -------------------------------------------------------------------------------------------------
 
@@ -1029,6 +1630,8 @@
         const context = ensureAudio();
         if (context && context.state !== 'running')
             await context.resume().catch(() => {});
+        if (looping && (now() < loop.start || now() >= loop.end))
+            player.currentTime = loop.start / 1000;
         resetClicks();
         await player.play().catch((error) => showError(`The browser couldn't play the song: ${error.message}`));
     }
@@ -1044,7 +1647,7 @@
         $('play').textContent = '❚❚';
         $('play').setAttribute('aria-label', 'Pause');
         clearInterval(clickTimer);
-        clickTimer = setInterval(scheduleClicks, 25);
+        clickTimer = setInterval(() => { keepLooping(); scheduleClicks(); }, 25);
         tick();
     });
     player.addEventListener('pause', () => {
@@ -1064,6 +1667,7 @@
     function tick() {
         if (player.paused || !report)
             return;
+        keepLooping();
         if (follow.checked)
             keepInView();
         draw();
@@ -1077,24 +1681,28 @@
     const resetClicks = () => { scheduledTo = null; };
     $('click-beats').addEventListener('change', resetClicks);
     $('click-onsets').addEventListener('change', resetClicks);
+    $('click-off').addEventListener('change', resetClicks);
 
     function scheduleClicks() {
         const beats = $('click-beats').checked;
         const onsets = $('click-onsets').checked;
-        if (!report || player.paused || !audio || !buses || audio.state !== 'running' || (!beats && !onsets))
+        const offs = $('click-off').checked;
+        if (!report || player.paused || !audio || !buses || audio.state !== 'running' || (!beats && !onsets && !offs))
             return;
         const at = now();
         const rate = player.playbackRate || 1;
-        const horizon = at + 150 * rate;
+        let horizon = at + 150 * rate;
+        if (looping && at < loop.end)
+            horizon = Math.min(horizon, loop.end - 1); // what's past the end plays again from the start
         if (scheduledTo === null || scheduledTo < at - 60 || scheduledTo > horizon + 1000)
-            scheduledTo = at;
+            scheduledTo = at - 1; // a click right on the playhead (after a seek to a beat) still plays
         if (horizon <= scheduledTo)
             return;
         const base = audio.currentTime;
         const when = (ms) => base + Math.max(0, ms - at) / 1000 / rate;
 
         if (beats) {
-            const segments = report.segments;
+            const segments = grid();
             for (let i = 0; i < segments.length; i++) {
                 const s = segments[i];
                 const from = Math.max(scheduledTo, i === 0 ? -Infinity : s.start);
@@ -1110,13 +1718,24 @@
         }
         if (onsets) {
             const ticks = report.ticks;
-            let lo = 0;
-            let hi = ticks.length;
-            while (lo < hi) { const mid = (lo + hi) >> 1; if (ticks[mid].time <= scheduledTo) lo = mid + 1; else hi = mid; }
-            for (let i = lo; i < ticks.length && ticks[i].time <= horizon; i++)
+            for (let i = firstAfter(ticks, scheduledTo); i < ticks.length && ticks[i].time <= horizon; i++)
                 blip(buses.onsets, when(ticks[i].time), 3200, 0.06 + 0.2 * Math.min(1, ticks[i].strength), 'triangle', 0.018);
         }
+        if (offs) {
+            // off the grid: a lower tock, where it was heard
+            const list = report.offs;
+            for (let i = firstAfter(list, scheduledTo); i < list.length && list[i].time <= horizon; i++)
+                blip(buses.onsets, when(list[i].time), 880, 0.08 + 0.22 * Math.min(1, list[i].strength), 'triangle', 0.03);
+        }
         scheduledTo = horizon;
+    }
+
+    // The first item of `list` (sorted by time) strictly after `ms`.
+    function firstAfter(list, ms) {
+        let lo = 0;
+        let hi = list.length;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid].time <= ms) lo = mid + 1; else hi = mid; }
+        return lo;
     }
 
     function blip(bus, when, frequency, volume, type, length) {

@@ -5,6 +5,8 @@ public sealed record DifficultySpec(string? Name, double Stars);
 
 /// <summary>What the person asked for: the mapset's metadata and difficulties, and how to generate them.</summary>
 /// <param name="Author">A mapper whose learned style to use; null for the generic style.</param>
+/// <param name="Bpm">The tempo the person set by hand, or null to detect it. Without an offset, the song's drift is still detected.</param>
+/// <param name="OffsetMs">Where the first beat is, in milliseconds from the start of the song, set by hand, or null to detect it. An offset pins a single timing section.</param>
 public sealed record JobRequest(
     string Title,
     string Artist,
@@ -14,7 +16,9 @@ public sealed record JobRequest(
     IReadOnlyList<DifficultySpec> Difficulties,
     string? Author = null,
     int Seed = 0,
-    double Temperature = 0.8);
+    double Temperature = 0.8,
+    double? Bpm = null,
+    double? OffsetMs = null);
 
 /// <summary>A job handed to an agent. The song is downloaded from <see cref="Protocol.Routes.JobAudio"/>.</summary>
 /// <param name="AudioExtension">The song's extension (".mp3", ".ogg"…), so the agent can decode it.</param>
@@ -144,7 +148,7 @@ public static class JobLimits
         }
         if (!double.IsFinite(request.Temperature) || request.Temperature is < 0.1 or > 2.0)
             return "The temperature must be between 0.1 and 2.";
-        return null;
+        return TimingProblem(request.Bpm, request.OffsetMs);
     }
 
     public const double MinBpm = 20.0;
@@ -155,9 +159,14 @@ public static class JobLimits
     public static string? Problem(AnalysisRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.Bpm is { } bpm && (!double.IsFinite(bpm) || bpm < MinBpm || bpm > MaxBpm))
+        return TimingProblem(request.Bpm, request.OffsetMs);
+    }
+
+    private static string? TimingProblem(double? bpm, double? offsetMs)
+    {
+        if (bpm is { } tempo && (!double.IsFinite(tempo) || tempo < MinBpm || tempo > MaxBpm))
             return $"The BPM must be between {MinBpm} and {MaxBpm}.";
-        if (request.OffsetMs is { } offset && (!double.IsFinite(offset) || Math.Abs(offset) > MaxOffsetMs))
+        if (offsetMs is { } offset && (!double.IsFinite(offset) || Math.Abs(offset) > MaxOffsetMs))
             return "The offset must be within an hour of the song's start.";
         return null;
     }

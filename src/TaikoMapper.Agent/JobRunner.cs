@@ -84,7 +84,7 @@ public sealed class JobRunner(HttpClient http, Action<string> log)
             await DownloadAsync(Protocol.Routes.JobAudio(assignment.JobId), audioPath, cancellationToken);
 
             var difficulties = request.Difficulties.Select(d => new DifficultyRequest(d.Stars, d.Name)).ToList();
-            var options = new GenerationOptions(Temperature: request.Temperature, Seed: request.Seed);
+            var options = new GenerationOptions(Bpm: request.Bpm, Offset: request.OffsetMs, Temperature: request.Temperature, Seed: request.Seed);
             var results = await Task.Run(
                 () => new StyleGenerator().GenerateMapset(
                     audioPath, model.Runtime, model.Config, authorId, difficulties, options, p => report(ToProgress(assignment.JobId, p)), cancellationToken),

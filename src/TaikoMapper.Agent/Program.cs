@@ -210,7 +210,7 @@ static async Task<int> ServeAsync(AgentSettings settings, HttpClient http, strin
     };
 
     var model = await WhileUnreachableAsync(() => LoadModelAsync(settings, http, null, stop.Token), stop.Token);
-    AgentInfo Info() => new(Protocol.Version, name, version, model.Label, [.. model.Config.Authors.Keys], [Protocol.Features.Analysis]);
+    AgentInfo Info() => new(Protocol.Version, name, version, model.Label, [.. model.Config.Authors.Keys], [Protocol.Features.Analysis, Protocol.Features.Timing]);
 
     var hub = new HubConnectionBuilder()
         .WithUrl(new Uri(new Uri(settings.Server!), Protocol.Routes.AgentHub), o => o.AccessTokenProvider = () => Task.FromResult(settings.Token))
@@ -272,6 +272,8 @@ static async Task<int> ServeAsync(AgentSettings settings, HttpClient http, strin
             var request = assignment.Request;
             Console.WriteLine();
             Console.WriteLine($"{request.Artist} - {request.Title}: {request.Difficulties.Count} difficulties");
+            if (request.Bpm is not null || request.OffsetMs is not null)
+                Console.WriteLine($"Timing set by hand: {(request.Bpm is { } bpm ? $"{bpm:0.##} BPM" : "BPM detected")}, {(request.OffsetMs is { } offset ? $"offset {offset:0.##} ms" : "offset detected")}");
             try
             {
                 // A model retrained on the website since the last job is picked up here.

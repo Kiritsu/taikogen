@@ -109,6 +109,8 @@ public static class JobEndpoints
             return Conflict("Your PC isn't connected: start the agent on it first.");
         if (request.Author is { } author && !info.Authors.Contains(author))
             return BadRequest($"The model on your PC has no mapper named '{author}'.");
+        if ((request.Bpm is not null || request.OffsetMs is not null) && !info.Can(Protocol.Features.Timing))
+            return Conflict("Your PC runs an older agent that can't use timing set by hand: download it again and restart it, or leave the timing empty.");
         // Reserved atomically (two tabs can't both start one); jobs that went silent are failed, and their pages told.
         var job = jobs.Reserve(workspace, request, extension!, out var silent);
         await TellSilentAsync(browsers, workspace, silent);

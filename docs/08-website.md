@@ -45,7 +45,12 @@ Three projects:
 1. **The page uploads** the song and the request (`POST /api/jobs`, a form). The site checks it (`.mp3`/`.ogg`/`.wav`,
    up to 64 MB, 1–10 difficulties of 0.5–15★, the style exists on the PC), needs the PC to be connected, and allows one
    running job per workspace (a mapset or an analysis: the PC works through them one at a time). It stores the song in
-   the job's folder and sends the agent `Assign`.
+   the job's folder and sends the agent `Assign`. The request may carry a `bpm` and/or `offsetMs` set by hand (the
+   page's "Set the timing by hand"; same limits as the analysis page): an offset pins a single timing section, a BPM
+   alone keeps the offset and drift detection. An agent without `timing` in its `AgentInfo.Features` would silently
+   ignore them, so the site refuses such a job (409) and tells the person to update the agent; jobs without timing
+   still run on older agents. The analysis page can hand a song and its timing over: it opens `/?from=analysis&bpm=…&offset=…`
+   and this page takes the song from the browser's storage, fills the timing in and clears the address.
 2. **The agent downloads** the song (`GET /api/agent/jobs/{id}/audio`, with its token) and generates. Every step goes
    back over the hub — downloading, analysing, each difficulty's search attempts with their star ratings, packaging,
    uploading — and the site forwards it to the workspace's pages, which show it live.
@@ -83,15 +88,41 @@ The page plays the song from the browser (it never downloads it back) and draws 
 - **the onsets**, each where it snapped to the grid and coloured by its divisor, in the osu! editor's colours (1/1, 1/2,
   1/4, 1/8, 1/16; 1/3, 1/6, 1/12), sized by strength, with a line back to where it was heard when that's off its tick;
 - **the beat grid** behind them: bars (numbered), then beats, then finer divisors as you zoom in, and each timing
-  section's start with its BPM.
+  section's start with its BPM;
+- **the timing lane**: each onset's distance to the nearest quarter beat (late up, early down; ±30 ms fills it), and the
+  trend of the stronger half of them (a weighted median over 4 s). On a well-timed song the trend lies on the middle
+  line; a wrong offset moves it off, a slightly wrong tempo tilts it, and a step is the beat moving. Snapping can't show
+  this: the 1/12 and 1/16 ticks catch nearly every onset within a few ms, so a grid 20 ms off still snaps.
+
+Above the timeline, **the verdict** reads that lane for the person: the timing looks right, or the hits land N ms
+late or early (with the first beat to try), drift from the song's first third to its last (with the tempo and first
+beat a straight line through them gives), fall more between the beats than on them (half a beat off?), mostly miss
+the grid, or the tempo detection nearly chose half, double or 1.5×. Its thresholds were measured on 400 ranked maps
+of the corpus analysed on their human timing (and on it moved): a human offset is itself 3–10 ms from where the onsets
+put the beat, so it hints from 8 ms of shift (found on 13% of ranked maps) and warns from 12 ms (5%); it hints at a
+drift of 8 ms (3%), warns at 12 ms (1.5%), and gives no tempo for one past 20 ms, where the quarter beats wrap; it
+warns of half a beat off when the strong hits weigh 1.25× more on the half beats (2.5% of ranked maps, 75% of them
+moved by half a beat); and it gives no number where the strong hits are scattered over ±6 ms. On the detected grid
+the shift is about 0 (that grid is fitted to the onsets): the shift speaks of a timing tried or set by hand. Each
+problem has a **Try** button, and each timing section a **Try for the whole song** (its tempo and beat). Trying a timing
+(those buttons, the BPM and first-beat nudges ±0.01/±0.1 BPM and ±1/±10 ms, the tempos below) changes the grid, the
+clicks, the timing lane and the verdict at once: the onsets are snapped to it in the browser with the agent's rule
+(`RhythmQuantizer`: the nearest tick of any divisor, the coarsest label, on the grid within 12 ms). **Analyse with
+this timing** sends it to the PC; **Generate with this timing** opens the generator page with the song (kept in the
+browser's IndexedDB for the page change, `wwwroot/js/handoff.js`) and the timing (in the link) — or, when nothing was
+set by hand, the song alone, for the generator detects it the same way. A timing set by hand is one tempo for the whole
+song, as the analysis takes it.
 
 Scrolling zooms from the whole song down to a few beats; dragging moves, clicking seeks, and the playhead follows while
-playing. **Beat clicks** (a click every beat, higher on bars) and **onset clicks** (a tick on every snapped onset, at its
-tick) play with the song through Web Audio, so a wrong tempo or offset is heard at once; the song and each kind of click
-have their own volume (remembered by the browser), and **speed** plays it at ¾, ½ or ¼.
-Below are the detected tempo and offset, half and double the tempo to try (detection's usual mistakes), the onsets'
-count and how they snapped. Setting the BPM or offset by hand and pressing **Analyse again** shows the grid it would
-give. An older agent, without `analysis` in its `AgentInfo.Features`, is told to update.
+playing. Dragging along the bar numbers picks a stretch to **loop** (on the beats; Alt for anywhere), and the loop
+button (or L) loops it, or what's on screen. **Beat clicks** (a click every beat, higher on bars) and **onset clicks**
+(a tick on every snapped onset, at its tick; with **off-grid**, a lower tock on each onset off the grid, where it was
+heard) play with the song through Web Audio, so a wrong tempo or offset is heard at once; the song and each kind of
+click have their own volume (remembered by the browser), and **speed** plays it at ¾, ½ or ¼.
+Below are the detected tempo and offset, other tempos to try (what detection weighed, half and double), the onsets'
+count and how they snapped, and, when the analysis found several timing sections, a table of them: where each starts,
+its tempo, how many of its onsets are on the grid and where its strong hits land (click one to go there). An older
+agent, without `analysis` in its `AgentInfo.Features`, is told to update.
 
 ## 8.4 The agent your friends run
 

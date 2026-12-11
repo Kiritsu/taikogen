@@ -22,7 +22,7 @@ internal sealed class TestSite(string? password = null, string? environment = nu
     public static readonly JobRequest Request = new(
         "Song", "Band", "Friend", "", "", [new DifficultySpec("Oni", 4.8)]);
 
-    public static readonly AgentInfo Info = new(Protocol.Version, "test pc", "0.1.0", "model.dat", ["alice", "bob"], [Protocol.Features.Analysis]);
+    public static readonly AgentInfo Info = new(Protocol.Version, "test pc", "0.1.0", "model.dat", ["alice", "bob"], [Protocol.Features.Analysis, Protocol.Features.Timing]);
 
     /// <summary>An agent from before analyses: it says nothing about features.</summary>
     public static readonly AgentInfo OldInfo = new(Protocol.Version, "old pc", "0.1.0", "model.dat", ["alice"]);

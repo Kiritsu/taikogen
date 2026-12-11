@@ -48,6 +48,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; } /* over the display buttons and links are given below */
 
 body {
     margin: 0;
@@ -198,7 +199,7 @@ canvas.overview, canvas.timeline {
     user-select: none;
 }
 canvas.overview { height: 44px; cursor: pointer; }
-canvas.timeline { height: 340px; margin-top: .5rem; cursor: grab; }
+canvas.timeline { height: 424px; margin-top: .5rem; cursor: grab; }
 canvas.timeline.dragging { cursor: grabbing; }
 canvas.timeline:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
 
@@ -224,3 +225,42 @@ canvas.timeline:focus-visible { outline: 2px solid var(--accent-2); outline-offs
 .snaps { display: grid; grid-template-columns: 3.2rem 1fr 3.5rem; gap: .2rem .5rem; align-items: center; font-size: .85rem; }
 .snaps .bar { height: .55rem; border-radius: 3px; min-width: 1px; }
 .snaps .count { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* what the timing looks like, with fixes to try */
+.verdict { border: 1px solid var(--border); border-left: 4px solid var(--ok); border-radius: 6px; padding: .55rem .85rem; margin-bottom: .9rem; }
+.verdict.warn { border-left-color: var(--warn); }
+.verdict .headline { margin: 0; font-weight: 600; }
+.verdict .detail { margin: .1rem 0 0; color: var(--muted); font-size: .9rem; }
+.verdict ul { margin: .35rem 0 0; padding-left: 1.15rem; font-size: .92rem; }
+.verdict li { margin: .2rem 0; }
+.verdict li.info { color: var(--muted); }
+.verdict .chip { margin: 0 0 0 .45rem; }
+
+/* the timing being tried by hand */
+.trial { display: flex; align-items: center; gap: .45rem 1rem; flex-wrap: wrap; margin-bottom: .6rem; font-size: .9rem; }
+.trial .nudge { display: flex; align-items: center; gap: .25rem; color: var(--muted); }
+.trial .nudge button {
+    margin: 0;
+    padding: .15rem .4rem;
+    font-size: .8rem;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    background: transparent;
+    color: var(--accent-2);
+    border: 1px solid var(--border);
+}
+.trial input[type=number] { width: 6.8rem; padding: .2rem .4rem; font-variant-numeric: tabular-nums; }
+.trial.trying input[type=number] { border-color: var(--warn); box-shadow: 0 0 0 1px var(--warn); }
+.trial button.small { margin: 0; }
+.trial-note { margin: -.2rem 0 .6rem; }
+
+button#loop.on { background: var(--accent-2); color: #fff; }
+
+/* one row per timing section */
+.sections { margin-top: 1.25rem; }
+.sections h3 { margin: 0 0 .3rem; font-size: .85rem; color: var(--muted); font-weight: 500; }
+.sections td, .sections th { font-variant-numeric: tabular-nums; }
+.sections tbody tr { cursor: pointer; }
+.sections tbody tr:hover td { background: color-mix(in srgb, var(--accent-2) 8%, transparent); }
+.sections td { border-top: 1px solid var(--border); }
+.sections td.warn { color: var(--warn); font-weight: 600; }

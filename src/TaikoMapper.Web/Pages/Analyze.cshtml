@@ -36,6 +36,8 @@
 </section>
 
 <section class="card" id="viewer" hidden>
+    <div id="verdict" class="verdict" role="status" aria-live="polite"></div>
+
     <div class="toolbar">
         <button type="button" id="play" class="icon" aria-label="Play" title="Play (Space)">▶</button>
         <span id="clock" class="clock">0:00.000</span>
@@ -51,6 +53,7 @@
         </span>
         <span class="mix">
             <label class="check" title="A tick on every onset that snapped to the grid, at its tick"><input type="checkbox" id="click-onsets" /> Onset clicks</label>
+            <label class="check" title="Also a lower tock on every onset off the grid, where it was heard"><input type="checkbox" id="click-off" /> off-grid</label>
             <input type="range" id="vol-onsets" class="volume" min="0" max="100" value="60" aria-label="Onset clicks volume" />
         </span>
         <label class="inline">Speed
@@ -62,9 +65,35 @@
             </select>
         </label>
         <label class="check" title="Keep the playhead in view (F)"><input type="checkbox" id="follow" checked /> Follow</label>
+        <button type="button" id="loop" class="icon secondary" aria-pressed="false" aria-label="Loop" title="Loop the stretch picked on the bar numbers, or what's on screen (L)">⟲</button>
         <button type="button" id="zoom-out" class="icon secondary" aria-label="Zoom out" title="Zoom out (−)">−</button>
         <button type="button" id="zoom-in" class="icon secondary" aria-label="Zoom in" title="Zoom in (+)">+</button>
     </div>
+
+    <div class="trial" id="trial-bar">
+        <span class="nudge" title="The tempo of the grid">
+            <button type="button" data-bpm="-0.1">−0.1</button>
+            <button type="button" data-bpm="-0.01">−0.01</button>
+            <input type="number" id="trial-bpm" min="20" max="1000" step="0.001" aria-label="BPM to try" />
+            <span>BPM</span>
+            <button type="button" data-bpm="0.01">+0.01</button>
+            <button type="button" data-bpm="0.1">+0.1</button>
+        </span>
+        <span class="nudge" title="Where the first beat is, in ms from the start of the song">
+            <span>first beat</span>
+            <button type="button" data-offset="-10">−10</button>
+            <button type="button" data-offset="-1">−1</button>
+            <input type="number" id="trial-offset" step="1" aria-label="First beat to try, in ms" />
+            <span>ms</span>
+            <button type="button" data-offset="1">+1</button>
+            <button type="button" data-offset="10">+10</button>
+        </span>
+        <span class="spacer"></span>
+        <button type="button" id="trial-reset" class="small secondary" hidden>Back to the analysis</button>
+        <button type="button" id="trial-analyse" class="small" hidden>Analyse with this timing</button>
+        <button type="button" id="to-generate" class="small secondary">Generate a mapset from this song →</button>
+    </div>
+    <p id="trial-note" class="hint trial-note" hidden></p>
 
     <canvas id="overview" class="overview" aria-label="The whole song: where it's busy, and the part shown below"></canvas>
     <canvas id="timeline" class="timeline" tabindex="0" aria-label="Timeline: spectrum, onset strength and onsets on the beat grid"></canvas>
@@ -83,15 +112,20 @@
     </div>
     <p class="hint">
         Scroll to zoom, drag or swipe sideways to move, click to jump there. Space plays and pauses, ← → move by a beat
-        (with Shift: a bar), + and − zoom, F follows the playhead. Onsets show where they snapped; a line goes back to
-        where they were heard when that's off their tick.
+        (with Shift: a bar), + and − zoom, F follows the playhead. Drag along the bar numbers to pick a stretch to loop
+        (L loops it, Esc forgets it). Onsets show where they snapped; a line goes back to where they were heard when
+        that's off their tick. The bottom lane shows how early or late each onset is against the grid's quarter beats:
+        on a well-timed song the strong ones sit on the middle line. A slope means the tempo is a little off, a step
+        that the beat moved.
     </p>
 
     <div class="facts" id="facts"></div>
+    <div class="sections" id="sections" hidden></div>
     <audio id="player" preload="auto"></audio>
 </section>
 
 @section Scripts {
     <script src="https://cdn.jsdelivr.net/npm/@@microsoft/signalr@10.0.11/dist/browser/signalr.min.js" crossorigin="anonymous"></script>
+    <script src="~/js/handoff.js" asp-append-version="true"></script>
     <script src="~/js/analyze.js" asp-append-version="true"></script>
 }

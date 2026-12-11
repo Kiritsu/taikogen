@@ -39,6 +39,16 @@
         <input type="file" id="audio" accept=".mp3,.ogg,.wav" />
         <span id="drop-label">Drop a song here, or click to choose one (.mp3, .ogg, .wav)</span>
     </label>
+    <p id="handoff-note" class="hint" hidden></p>
+
+    <details id="timing">
+        <summary>Set the timing by hand</summary>
+        <div class="grid">
+            <label>BPM <input type="number" id="bpm" min="20" max="1000" step="0.01" placeholder="detect" /></label>
+            <label>Offset (ms) <input type="number" id="offset" step="1" placeholder="detect" /></label>
+        </div>
+        <p class="hint">The offset is where the first beat is, in milliseconds from the start of the song. Leave both empty to detect them.</p>
+    </details>
 
     <div class="grid">
         <label>Title <input id="title" maxlength="200" required /></label>
@@ -83,5 +93,6 @@
 
 @section Scripts {
     <script src="https://cdn.jsdelivr.net/npm/@@microsoft/signalr@10.0.11/dist/browser/signalr.min.js" crossorigin="anonymous"></script>
+    <script src="~/js/handoff.js" asp-append-version="true"></script>
     <script src="~/js/app.js" asp-append-version="true"></script>
 }

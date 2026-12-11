@@ -41,9 +41,18 @@ public sealed class JobRunner(HttpClient http, Action<string> log)
             report(new JobProgress(assignment.JobId, JobStage.Downloading));
             var audioPath = Path.Combine(folder, "audio" + assignment.AudioExtension);
             await DownloadAsync(Protocol.Routes.JobAudio(assignment.JobId), audioPath, cancellationToken);
+            if (assignment.Maps is < 0 or > JobLimits.MaxMaps)
+                throw new InvalidOperationException("The website sent too many maps.");
+            var maps = new List<string>();
+            for (var i = 0; i < assignment.Maps; i++)
+            {
+                var mapPath = Path.Combine(folder, $"map{i}{JobLimits.MapExtension}");
+                await DownloadAsync(Protocol.Routes.JobMap(assignment.JobId, i), mapPath, cancellationToken);
+                maps.Add(mapPath);
+            }
 
             report(new JobProgress(assignment.JobId, JobStage.Analyzing));
-            var analysis = await Task.Run(() => SongAnalyzer.Analyze(audioPath, assignment.Request), cancellationToken);
+            var analysis = await Task.Run(() => SongAnalyzer.Analyze(audioPath, assignment.Request, maps), cancellationToken);
 
             report(new JobProgress(assignment.JobId, JobStage.Uploading));
             var reportPath = Path.Combine(folder, "analysis.json");

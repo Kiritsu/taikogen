@@ -20,10 +20,12 @@ public static class SongAnalyzer
     private const double LoudPercentile = 0.995;
     private const double QuietPercentile = 0.05;
 
-    public static AnalysisReport Analyze(string audioPath, AnalysisRequest request)
+    /// <param name="maps">Beatmaps (.osu) to compare with, reported in <see cref="AnalysisReport.Maps"/>.</param>
+    public static AnalysisReport Analyze(string audioPath, AnalysisRequest request, IReadOnlyList<string>? maps = null)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return Analyze(AudioDecoder.Decode(audioPath), request);
+        var report = Analyze(AudioDecoder.Decode(audioPath), request);
+        return maps is { Count: > 0 } ? report with { Maps = ReferenceMaps.Read(maps) } : report;
     }
 
     public static AnalysisReport Analyze(MonoAudio audio, AnalysisRequest request)

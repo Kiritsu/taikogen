@@ -33,7 +33,9 @@ public sealed record AnalysisRequest(double? Bpm = null, double? OffsetMs = null
 /// A song to analyse, handed to an agent: it downloads it from <see cref="Protocol.Routes.JobAudio"/>, uploads an
 /// <see cref="AnalysisReport"/> (JSON) to <see cref="Protocol.Routes.JobUpload"/> and finishes the job.
 /// </summary>
-public sealed record AnalysisAssignment(string JobId, AnalysisRequest Request, string AudioExtension);
+/// <param name="Maps">How many beatmaps (.osu) came with the song to compare the analysis with, each downloaded from
+/// <see cref="Protocol.Routes.JobMap"/> (only sent to agents that can read them, <see cref="Protocol.Features.Maps"/>).</param>
+public sealed record AnalysisAssignment(string JobId, AnalysisRequest Request, string AudioExtension, int Maps = 0);
 
 /// <summary>What an agent tells the site about itself when it connects.</summary>
 /// <param name="Name">The PC's name, shown on the page.</param>
@@ -116,6 +118,17 @@ public static class JobLimits
     public const int MaxTextLength = 200;
     public const long MaxAudioBytes = 64L * 1024 * 1024;
     public const long MaxResultBytes = 96L * 1024 * 1024;
+
+    /// <summary>Beatmaps (.osu) sent with a song to analyse, to compare the analysis with: at most this many…</summary>
+    public const int MaxMaps = 16;
+
+    /// <summary>…each at most this big…</summary>
+    public const long MaxMapBytes = 4L * 1024 * 1024;
+
+    /// <summary>…and all of them together at most this big.</summary>
+    public const long MaxMapsBytes = 16L * 1024 * 1024;
+
+    public const string MapExtension = ".osu";
 
     /// <summary>Song formats the mapper decodes.</summary>
     public static readonly IReadOnlySet<string> AudioExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".mp3", ".ogg", ".wav" };

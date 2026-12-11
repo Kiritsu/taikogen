@@ -30,6 +30,9 @@ public static class Protocol
 
         /// <summary>Generates with a BPM and offset set by hand (<see cref="JobRequest.Bpm"/>, <see cref="JobRequest.OffsetMs"/>); an older agent would silently detect them instead.</summary>
         public const string Timing = "timing";
+
+        /// <summary>Reads beatmaps sent with a song to analyse (<see cref="AnalysisAssignment.Maps"/>) and reports them (<see cref="AnalysisReport.Maps"/>).</summary>
+        public const string Maps = "maps";
     }
 
     /// <summary>Hub methods the agent calls on the site.</summary>
@@ -87,6 +90,9 @@ public static class Protocol
 
         /// <summary>GET (agent): the job's song.</summary>
         public static string JobAudio(string jobId) => $"/api/agent/jobs/{jobId}/audio";
+
+        /// <summary>GET (agent): one of the beatmaps sent with a song to analyse (<see cref="AnalysisAssignment.Maps"/>), from 0.</summary>
+        public static string JobMap(string jobId, int index) => $"/api/agent/jobs/{jobId}/maps/{index}";
 
         /// <summary>PUT (agent): the job's .osz (an analysis: its <see cref="AnalysisReport"/>), before <see cref="FromAgent.Finish"/>.</summary>
         public static string JobUpload(string jobId) => $"/api/agent/jobs/{jobId}/result";

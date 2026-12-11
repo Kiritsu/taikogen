@@ -264,3 +264,17 @@ button#loop.on { background: var(--accent-2); color: #fff; }
 .sections tbody tr:hover td { background: color-mix(in srgb, var(--accent-2) 8%, transparent); }
 .sections td { border-top: 1px solid var(--border); }
 .sections td.warn { color: var(--warn); font-weight: 600; }
+
+/* a map to compare the analysis with */
+.maps-line { margin: .4rem 0 0; }
+.add-maps { display: block; margin: .35rem 0 .6rem; }
+.add-maps input { font-size: .85rem; }
+button.link { background: none; border: 0; padding: 0; margin: 0; color: var(--accent-2); text-decoration: underline; font: inherit; cursor: pointer; }
+.mapbox { border: 1px solid var(--border); border-left: 4px solid var(--warn); border-radius: 6px; padding: .5rem .85rem; margin-bottom: .9rem; font-size: .92rem; }
+.mapbox .maphead { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .6rem; }
+.mapbox select { width: auto; max-width: 34rem; margin: 0; padding: .2rem .4rem; }
+.mapbox .chip { margin: 0; }
+.mapbox ul { margin: .35rem 0 0; padding-left: 1.15rem; }
+.mapbox li { margin: .2rem 0; }
+.mapbox li.info { color: var(--muted); }
+.mapbox li.warn { color: var(--warn); }

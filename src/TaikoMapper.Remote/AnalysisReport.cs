@@ -9,12 +9,14 @@ namespace TaikoMapper.Remote;
 /// <param name="Strength">How sharply the sound rises at each moment (spectral flux): the onset detection function.</param>
 /// <param name="Spectrum">How loud each frequency band is at each moment, from the lowest band up.</param>
 /// <param name="Onsets">The peaks picked from <paramref name="Strength"/>, each snapped to the beat grid.</param>
+/// <param name="Maps">The beatmaps sent with the song to compare with, in their order; null when none were.</param>
 public sealed record AnalysisReport(
     double DurationMs,
     AnalysisTiming Timing,
     AnalysisSignal Strength,
     AnalysisSpectrum Spectrum,
-    IReadOnlyList<AnalysisOnset> Onsets);
+    IReadOnlyList<AnalysisOnset> Onsets,
+    IReadOnlyList<AnalysisMap>? Maps = null);
 
 /// <summary>The song's timing.</summary>
 /// <param name="Segments">One per tempo region, in order (osu!'s uninherited timing points).</param>
@@ -50,3 +52,34 @@ public sealed record AnalysisSpectrum(double FrameRate, double FirstMs, int Band
 /// <param name="ResidualMs">How far the onset was from the tick (onset − tick: positive is late).</param>
 /// <param name="OnTick">Close enough to the tick to count as on the grid.</param>
 public sealed record AnalysisOnset(double TimeMs, double Strength, double SnappedMs, int Divisor, double ResidualMs, bool OnTick);
+
+/// <summary>
+/// An osu!taiko beatmap sent with the song, read by osu!'s own code on the PC: its timing and what it plays, to compare
+/// the analysis with.
+/// </summary>
+/// <param name="Index">Which of the maps sent it is, from 0.</param>
+/// <param name="Problem">Why it couldn't be read, or null; when set, the other fields are empty.</param>
+/// <param name="Version">The difficulty's name.</param>
+/// <param name="AudioFile">The song file it plays, as the map names it.</param>
+/// <param name="StarRating">Its osu!taiko star rating, without mods.</param>
+/// <param name="Timing">Its uninherited timing points, in order.</param>
+/// <param name="Notes">Its hits, in order.</param>
+/// <param name="Rolls">Its drum rolls and swells, in order.</param>
+public sealed record AnalysisMap(
+    int Index,
+    string? Problem,
+    string Version,
+    string Creator,
+    string Artist,
+    string Title,
+    string AudioFile,
+    double StarRating,
+    IReadOnlyList<AnalysisSegment> Timing,
+    IReadOnlyList<AnalysisNote> Notes,
+    IReadOnlyList<AnalysisRoll> Rolls);
+
+/// <summary>A hit of a beatmap: a don, or a kat; big ones are hit with both hands.</summary>
+public sealed record AnalysisNote(double TimeMs, bool Kat, bool Big);
+
+/// <summary>A drum roll (big or not) or a swell of a beatmap.</summary>
+public sealed record AnalysisRoll(double StartMs, double EndMs, bool Swell, bool Big);

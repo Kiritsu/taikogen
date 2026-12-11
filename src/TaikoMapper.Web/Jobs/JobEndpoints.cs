@@ -42,7 +42,7 @@ public static class JobEndpoints
             .RequireAuthorization(BrowserAccess.Policy)
             .RequireSameOrigin()
             .DisableAntiforgery()
-            .WithMetadata(new RequestSizeLimitAttribute(JobLimits.MaxAudioBytes + 1_000_000));
+            .WithMetadata(new RequestSizeLimitAttribute(JobLimits.MaxAudioBytes + JobLimits.MaxMapsBytes + 1_000_000));
 
         app.MapGet("/api/analyses/{id}", (string id, HttpContext http, JobStore jobs) =>
                 jobs.Get(id) is { IsAnalysis: true } job && job.Workspace == Workspace.Of(http)
@@ -59,6 +59,12 @@ public static class JobEndpoints
         app.MapGet("/api/agent/jobs/{id}/audio", (string id, ClaimsPrincipal user, JobStore jobs) =>
                 jobs.Get(id) is { } job && job.Workspace == AgentToken.WorkspaceOf(user)
                     ? Results.File(job.AudioPath, "application/octet-stream")
+                    : Results.NotFound())
+            .RequireAuthorization(AgentToken.Policy);
+
+        app.MapGet("/api/agent/jobs/{id}/maps/{index:int}", (string id, int index, ClaimsPrincipal user, JobStore jobs) =>
+                jobs.Get(id) is { } job && job.Workspace == AgentToken.WorkspaceOf(user) && index >= 0 && index < job.MapCount
+                    ? Results.File(job.MapPath(index), "application/octet-stream")
                     : Results.NotFound())
             .RequireAuthorization(AgentToken.Policy);
 
@@ -138,20 +144,26 @@ public static class JobEndpoints
             return BadRequest("The request is malformed.");
         if (JobLimits.Problem(request) is { } problem)
             return BadRequest(problem);
+        var maps = form.Files.GetFiles("map");
+        if (MapsProblem(maps) is { } mapsProblem)
+            return mapsProblem;
 
         if (agents.OnlineFor(workspace) is not { Info: { } info } agent)
             return Conflict("Your PC isn't connected: start the agent on it first.");
         if (!info.Can(Protocol.Features.Analysis))
             return Conflict("The agent on your PC is too old to analyse songs: download it again from the main page and restart it.");
-        var job = jobs.ReserveAnalysis(workspace, request, extension!, out var silent);
+        if (maps.Count > 0 && !info.Can(Protocol.Features.Maps))
+            return Conflict("The agent on your PC is too old to read beatmaps: download it again from the main page and restart it, or analyse the song alone.");
+        var job = jobs.ReserveAnalysis(workspace, request, extension!, out var silent, maps.Count);
         await TellSilentAsync(browsers, workspace, silent);
         if (job is null)
             return Conflict("Your PC is busy with another song: wait for it to finish.");
 
         await SaveSongAsync(jobs, job, audio!, cancellationToken);
+        await SaveMapsAsync(jobs, job, maps, cancellationToken);
         jobs.Assigned(job, agent.AgentId);
         await agentHub.Clients.Client(agent.ConnectionId)
-            .SendAsync(Protocol.ToAgent.Analyze, new AnalysisAssignment(job.Id, request, job.AudioExtension), CancellationToken.None);
+            .SendAsync(Protocol.ToAgent.Analyze, new AnalysisAssignment(job.Id, request, job.AudioExtension, job.MapCount), CancellationToken.None);
         return Results.Ok(new Started(job.Id));
     }
 
@@ -171,6 +183,40 @@ public static class JobEndpoints
         if (audio.Length > JobLimits.MaxAudioBytes)
             return (null, null, null, Results.Problem($"The song is larger than {JobLimits.MaxAudioBytes / 1024 / 1024} MB.", statusCode: StatusCodes.Status413PayloadTooLarge));
         return (form, audio, extension, null);
+    }
+
+    /// <summary>What is wrong with the beatmaps sent to compare with (the form's "map" files), or null.</summary>
+    private static IResult? MapsProblem(IReadOnlyList<IFormFile> maps)
+    {
+        if (maps.Count > JobLimits.MaxMaps)
+            return BadRequest($"Send at most {JobLimits.MaxMaps} beatmaps to compare with.");
+        foreach (var map in maps)
+        {
+            if (!string.Equals(Path.GetExtension(map.FileName), JobLimits.MapExtension, StringComparison.OrdinalIgnoreCase))
+                return BadRequest("Beatmaps to compare with must be .osu files.");
+            if (map.Length is 0 or > JobLimits.MaxMapBytes)
+                return BadRequest($"A beatmap to compare with must be under {JobLimits.MaxMapBytes / 1024 / 1024} MB.");
+        }
+        if (maps.Sum(m => m.Length) > JobLimits.MaxMapsBytes)
+            return BadRequest($"The beatmaps to compare with must be under {JobLimits.MaxMapsBytes / 1024 / 1024} MB together.");
+        return null;
+    }
+
+    private static async Task SaveMapsAsync(JobStore jobs, Job job, IReadOnlyList<IFormFile> maps, CancellationToken cancellationToken)
+    {
+        try
+        {
+            for (var i = 0; i < maps.Count; i++)
+            {
+                await using var stream = maps[i].OpenReadStream();
+                await jobs.SaveMapAsync(job, i, stream, cancellationToken);
+            }
+        }
+        catch (Exception)
+        {
+            jobs.Fail(job, "The beatmaps' upload didn't finish.");
+            throw;
+        }
     }
 
     /// <summary>The form's "request" field, or null when it isn't valid JSON of that shape.</summary>

@@ -210,7 +210,7 @@ static async Task<int> ServeAsync(AgentSettings settings, HttpClient http, strin
     };
 
     var model = await WhileUnreachableAsync(() => LoadModelAsync(settings, http, null, stop.Token), stop.Token);
-    AgentInfo Info() => new(Protocol.Version, name, version, model.Label, [.. model.Config.Authors.Keys], [Protocol.Features.Analysis, Protocol.Features.Timing]);
+    AgentInfo Info() => new(Protocol.Version, name, version, model.Label, [.. model.Config.Authors.Keys], [Protocol.Features.Analysis, Protocol.Features.Timing, Protocol.Features.Maps]);
 
     var hub = new HubConnectionBuilder()
         .WithUrl(new Uri(new Uri(settings.Server!), Protocol.Routes.AgentHub), o => o.AccessTokenProvider = () => Task.FromResult(settings.Token))
@@ -333,7 +333,9 @@ static async Task<int> ServeAsync(AgentSettings settings, HttpClient http, strin
 static async Task AnalyzeAsync(HubConnection hub, JobRunner runner, AnalysisAssignment assignment, CancellationToken stop)
 {
     Console.WriteLine();
-    Console.WriteLine("Analysing a song for the website…");
+    Console.WriteLine(assignment.Maps > 0
+        ? $"Analysing a song for the website, with {assignment.Maps} map{(assignment.Maps == 1 ? "" : "s")} to compare with…"
+        : "Analysing a song for the website…");
     try
     {
         var outcome = await runner.AnalyzeAsync(assignment, progress => ReportProgress(hub, progress), stop);

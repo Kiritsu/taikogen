@@ -23,7 +23,7 @@ public sealed record AnalysisView(string Id, JobStage Stage, AnalysisRequest Req
 /// asked, what for, where its song and result are, and how far it got.
 /// </summary>
 public sealed class Job(
-    string id, string workspace, JobRequest? request, AnalysisRequest? analysis, string folder, string audioExtension, DateTimeOffset created)
+    string id, string workspace, JobRequest? request, AnalysisRequest? analysis, string folder, string audioExtension, DateTimeOffset created, int maps = 0)
 {
     public string Id { get; } = id;
     public string Workspace { get; } = workspace;
@@ -38,6 +38,11 @@ public sealed class Job(
     public string AudioExtension { get; } = audioExtension;
     public string Folder { get; } = folder;
     public string AudioPath => Path.Combine(Folder, "audio" + AudioExtension);
+
+    /// <summary>How many beatmaps came with an analysis's song, to compare with (<see cref="MapPath"/>).</summary>
+    public int MapCount { get; } = maps;
+
+    public string MapPath(int index) => Path.Combine(Folder, $"map{index}{JobLimits.MapExtension}");
 
     /// <summary>The .osz, or for an analysis its report (JSON).</summary>
     public string ResultPath => Path.Combine(Folder, IsAnalysis ? "analysis.json" : "result.osz");
@@ -95,10 +100,11 @@ public sealed class JobStore
         Reserve(workspace, request, null, audioExtension, out silent);
 
     /// <summary><see cref="Reserve(string, JobRequest, string, out IReadOnlyList{Job})"/>, for an analysis.</summary>
-    public Job? ReserveAnalysis(string workspace, AnalysisRequest request, string audioExtension, out IReadOnlyList<Job> silent) =>
-        Reserve(workspace, null, request, audioExtension, out silent);
+    /// <param name="maps">How many beatmaps come with the song (saved by <see cref="SaveMapAsync"/>).</param>
+    public Job? ReserveAnalysis(string workspace, AnalysisRequest request, string audioExtension, out IReadOnlyList<Job> silent, int maps = 0) =>
+        Reserve(workspace, null, request, audioExtension, out silent, maps);
 
-    private Job? Reserve(string workspace, JobRequest? request, AnalysisRequest? analysis, string audioExtension, out IReadOnlyList<Job> silent)
+    private Job? Reserve(string workspace, JobRequest? request, AnalysisRequest? analysis, string audioExtension, out IReadOnlyList<Job> silent, int maps = 0)
     {
         lock (_gate)
         {
@@ -107,7 +113,7 @@ public sealed class JobStore
                 return null;
 
             var id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
-            var job = new Job(id, workspace, request, analysis, Path.Combine(_root, id), audioExtension.ToLowerInvariant(), _time.GetUtcNow());
+            var job = new Job(id, workspace, request, analysis, Path.Combine(_root, id), audioExtension.ToLowerInvariant(), _time.GetUtcNow(), maps);
             _jobs[id] = job;
             return job;
         }
@@ -118,6 +124,15 @@ public sealed class JobStore
         Directory.CreateDirectory(job.Folder);
         await using var file = File.Create(job.AudioPath);
         await audio.CopyToAsync(file, cancellationToken);
+    }
+
+    public async Task SaveMapAsync(Job job, int index, Stream map, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(index);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, job.MapCount);
+        Directory.CreateDirectory(job.Folder);
+        await using var file = File.Create(job.MapPath(index));
+        await map.CopyToAsync(file, cancellationToken);
     }
 
     /// <summary><see cref="Reserve"/> then <see cref="SaveAudioAsync"/>; throws when the workspace already has a running job.</summary>

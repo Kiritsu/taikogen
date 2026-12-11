@@ -11,14 +11,17 @@
     <p class="hint lead">
         See what the mapper hears: the song's tempo and beat grid, the onsets it detects and where they snap, and its
         spectrum, on a timeline that zooms from the whole song down to single hits. Your PC does the analysis (the same
-        one generation starts from); the song plays from this browser.
+        one generation starts from); the song plays from this browser. Drop a beatmap set (.osz) or .osu files with
+        the song to compare the analysis with a map: its timing and its notes.
     </p>
     <p id="pc-status" class="status">Connecting…</p>
 
     <label class="drop" id="drop">
-        <input type="file" id="audio" accept=".mp3,.ogg,.wav" />
-        <span id="drop-label">Drop a song here, or click to choose one (.mp3, .ogg, .wav)</span>
+        <input type="file" id="audio" accept=".mp3,.ogg,.wav,.osz,.osu" multiple />
+        <span id="drop-label">Drop a song here (.mp3, .ogg, .wav), or a beatmap set (.osz) — or click to choose</span>
     </label>
+    <p id="maps-line" class="hint maps-line" hidden></p>
+    <label class="add-maps hint">Compare with a map: <input type="file" id="add-maps" accept=".osu,.osz" multiple /></label>
 
     <details id="timing">
         <summary>Set the timing by hand</summary>
@@ -37,6 +40,7 @@
 
 <section class="card" id="viewer" hidden>
     <div id="verdict" class="verdict" role="status" aria-live="polite"></div>
+    <div id="map-box" class="mapbox" hidden></div>
 
     <div class="toolbar">
         <button type="button" id="play" class="icon" aria-label="Play" title="Play (Space)">▶</button>
@@ -127,5 +131,6 @@
 @section Scripts {
     <script src="https://cdn.jsdelivr.net/npm/@@microsoft/signalr@10.0.11/dist/browser/signalr.min.js" crossorigin="anonymous"></script>
     <script src="~/js/handoff.js" asp-append-version="true"></script>
+    <script src="~/js/osz.js" asp-append-version="true"></script>
     <script src="~/js/analyze.js" asp-append-version="true"></script>
 }

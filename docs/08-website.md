@@ -124,6 +124,23 @@ count and how they snapped, and, when the analysis found several timing sections
 its tempo, how many of its onsets are on the grid and where its strong hits land (click one to go there). An older
 agent, without `analysis` in its `AgentInfo.Features`, is told to update.
 
+**Comparing with a map.** A beatmap set (`.osz`) dropped on the page brings its song and its `.osu` files; `.osu` files
+alone are added to the song chosen. The browser only opens the archive (`wwwroot/js/osz.js`: the zip's directory and
+the files wanted, unpacked with the browser's own `DecompressionStream`); the maps go to the PC with the song (form
+files `map`, at most 16, each under 4 MB, `GET /api/agent/jobs/{id}/maps/{i}`), where osu!'s own decoder reads them
+and osu!taiko's code says what each plays and its star rating
+([`ReferenceMaps`](../src/TaikoMapper.Agent/ReferenceMaps.cs)): its timing points, notes and rolls come back in the
+report's `maps`. Only osu!taiko maps: the mapper references no other ruleset, so a map for another mode, or a file
+that isn't a map, comes back with why. The page then compares the busiest map (or the one chosen) with the analysis:
+its timing; its beats against the grid's nearest (the tempo, or how it relates — double, half, 1.5×…; how far apart
+they are, the median, and how many within 20 ms, as `timing-eval` counts them; most of them between ours, half a beat
+off); its notes against the onsets (how many have one within 25 ms, and how late the onsets are heard against the
+notes: osu!'s timeline against the analysis's, a check on the browser's decoding too); and the song file it plays,
+when that isn't the one analysed. A lane under the onsets draws its own bars and beats in orange over the grid, and
+**Try its timing** makes its timing points the timing tried — one with several tempos can be looked at but not
+analysed or generated with, as timing set by hand is one tempo. An agent without `maps` in its features is told to
+update, and the song analysed alone.
+
 ## 8.4 The agent your friends run
 
 The site hands out the agent (**Download the agent** on the page) as one self-contained Windows file, published with
@@ -182,7 +199,9 @@ connected to the real hubs: a job goes from the page to the PC and its `.osz` ba
 and an unknown PC can't fetch the song; pairing codes work once; forgetting a PC revokes its token; the password, the
 one-job limit, the accepted formats, job expiry and the stale-job rule; the model (and only its files) for paired PCs,
 and the agent download; an analysis from the page to the PC and its report back, kept apart from mapsets, refused
-for an older agent and checked for timing set by hand. [`TaikoMapper.Agent.Tests`](../tests/TaikoMapper.Agent.Tests)
+for an older agent and checked for timing set by hand; the maps sent with a song reach the PC (only its own), and too
+many, empty or too large ones, or maps for an agent that can't read them, are refused. [`TaikoMapper.Agent.Tests`](../tests/TaikoMapper.Agent.Tests)
 checks the model cache (downloaded once, replaced when retrained, refused when the download doesn't match its version),
 that kept mapsets never overwrite each other, and the analysis report (a kick track's tempo and onsets, its signals'
-sizes, timing set by hand, and the names the page reads).
+sizes, timing set by hand, and the names the page reads), and the maps read with it (a taiko map's timing, notes,
+rolls and star rating; a map for another mode or a file that isn't one says why, in its place).

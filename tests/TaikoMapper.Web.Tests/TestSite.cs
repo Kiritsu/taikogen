@@ -22,7 +22,7 @@ internal sealed class TestSite(string? password = null, string? environment = nu
     public static readonly JobRequest Request = new(
         "Song", "Band", "Friend", "", "", [new DifficultySpec("Oni", 4.8)]);
 
-    public static readonly AgentInfo Info = new(Protocol.Version, "test pc", "0.1.0", "model.dat", ["alice", "bob"], [Protocol.Features.Analysis, Protocol.Features.Timing]);
+    public static readonly AgentInfo Info = new(Protocol.Version, "test pc", "0.1.0", "model.dat", ["alice", "bob"], [Protocol.Features.Analysis, Protocol.Features.Timing, Protocol.Features.Maps]);
 
     /// <summary>An agent from before analyses: it says nothing about features.</summary>
     public static readonly AgentInfo OldInfo = new(Protocol.Version, "old pc", "0.1.0", "model.dat", ["alice"]);
@@ -103,12 +103,15 @@ internal sealed class TestSite(string? password = null, string? environment = nu
         return (await response.Content.ReadFromJsonAsync<AgentEndpoints.PairingCode>())!.Code;
     }
 
-    public static async Task<HttpResponseMessage> PostAnalysisAsync(HttpClient browser, byte[] song, AnalysisRequest? request, string fileName = "Band - Song.ogg")
+    public static async Task<HttpResponseMessage> PostAnalysisAsync(
+        HttpClient browser, byte[] song, AnalysisRequest? request, string fileName = "Band - Song.ogg", IReadOnlyList<(string Name, byte[] Bytes)>? maps = null)
     {
         using var form = new MultipartFormDataContent();
         form.Add(new ByteArrayContent(song), "audio", fileName);
         if (request is not null)
             form.Add(new StringContent(JsonSerializer.Serialize(request, Json)), "request");
+        foreach (var (name, bytes) in maps ?? [])
+            form.Add(new ByteArrayContent(bytes), "map", name);
         return await browser.PostAsync(Protocol.Routes.Analyses, form);
     }
 

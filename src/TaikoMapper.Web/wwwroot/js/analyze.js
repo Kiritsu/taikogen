@@ -73,6 +73,7 @@
             line.className = 'status warn';
         }
         updateAnalyse();
+        renderMaps();
     }
 
     function link(href, text) {
@@ -86,16 +87,93 @@
 
     let song = null;
     let songUrl = null;
+    let maps = [];        // beatmaps to compare the analysis with, sent with the song: { name, file } each
+    let mapsFrom = null;  // the beatmap set (.osz) they came from, if they did
     let busy = false;
-    let pending = null;   // the analysis waited for: { id, request }
+    let pending = null;   // the analysis waited for: { id, request, mapNames }
     let early = [];       // hub messages that came before the upload's answer said which analysis is ours
 
-    function chooseSong(file) {
-        if (!file)
+    const songPattern = /\.(mp3|ogg|wav)$/i;
+    const audioTypes = { mp3: 'audio/mpeg', ogg: 'audio/ogg', wav: 'audio/wav' };
+    const baseName = (path) => path.split(/[\\/]/).pop();
+    // What the site takes (JobLimits): at most 16 maps, each under 4 MB, all of them under 16 MB.
+    const maxMaps = 16;
+    const maxMapBytes = 4 * 1024 * 1024;
+    const maxMapsBytes = 16 * 1024 * 1024;
+    const canReadMaps = () => (agent.agent?.features || []).includes('maps');
+
+    // A song, a beatmap set (.osz: its song and its maps) or beatmaps (.osu) to compare with, in any mix: a new song
+    // comes without the last one's maps, maps alone are for the song chosen.
+    async function chooseFiles(list) {
+        const files = [...(list || [])];
+        if (!files.length)
             return;
         showError('');
-        if (!/\.(mp3|ogg|wav)$/i.test(file.name))
-            return showError('The song must be an .mp3, .ogg or .wav file.');
+        let newSong = files.find((f) => songPattern.test(f.name)) || null;
+        let newMaps = files.filter((f) => /\.osu$/i.test(f.name)).map((file) => ({ name: file.name, file }));
+        let from = null;
+        const set = files.find((f) => /\.osz$/i.test(f.name));
+        if (set) {
+            try {
+                const unpacked = await unpackSet(set);
+                newSong = newSong || unpacked.song;
+                newMaps = [...unpacked.maps, ...newMaps];
+                from = set.name;
+            } catch (error) {
+                return showError(`${set.name} couldn't be opened: ${error.message}.`);
+            }
+            if (!newSong && !song)
+                return showError(`${set.name} has no song in it: choose the song too.`);
+        }
+        if (!newSong && !newMaps.length)
+            return showError('Choose a song (.mp3, .ogg, .wav), a beatmap set (.osz) or beatmaps (.osu).');
+
+        if (newSong)
+            setSong(newSong);
+        if (newSong || newMaps.length) {
+            maps = withinLimits(newMaps);
+            mapsFrom = from;
+        }
+        renderMaps();
+        if (!song)
+            return setStage('Now choose the song these maps play.');
+        if (canAnalyse())
+            analyse();
+        updateAnalyse();
+    }
+
+    // The song (the biggest sound file) and the .osu files of a beatmap set.
+    async function unpackSet(file) {
+        const entries = await window.taikoOsz.entries(file);
+        const found = [];
+        for (const entry of entries.filter((e) => /\.osu$/i.test(e.name)).sort((a, b) => a.name.localeCompare(b.name))) {
+            const name = baseName(entry.name);
+            found.push({ name, file: new File([await entry.read()], name), size: entry.size });
+        }
+        const audio = entries.filter((e) => songPattern.test(e.name)).sort((a, b) => b.size - a.size)[0];
+        let set = null;
+        if (audio) {
+            const name = baseName(audio.name);
+            set = new File([await audio.read()], name, { type: audioTypes[name.split('.').pop().toLowerCase()] || '' });
+        }
+        return { song: set, maps: found };
+    }
+
+    function withinLimits(list) {
+        const kept = [];
+        let total = 0;
+        for (const map of list) {
+            if (kept.length >= maxMaps || map.file.size > maxMapBytes || total + map.file.size > maxMapsBytes)
+                continue;
+            kept.push(map);
+            total += map.file.size;
+        }
+        if (kept.length < list.length)
+            showError(`Only ${kept.length} of the ${list.length} maps are sent along: the site takes ${maxMaps} at most, each under 4 MB.`);
+        return kept;
+    }
+
+    function setSong(file) {
         song = file;
         if (songUrl)
             URL.revokeObjectURL(songUrl);
@@ -111,25 +189,49 @@
         trial = null;
         loop = null;
         looping = false;
-        if (canAnalyse())
-            analyse();
-        updateAnalyse();
     }
 
-    $('audio').addEventListener('change', (event) => chooseSong(event.target.files[0]));
+    // Which maps go along with the song, and a way to drop them.
+    function renderMaps() {
+        const line = $('maps-line');
+        line.replaceChildren();
+        line.hidden = !maps.length;
+        if (!maps.length)
+            return;
+        line.append(maps.length === 1 && !mapsFrom
+            ? `Compared with ${maps[0].name}. `
+            : `Compared with ${maps.length} map${maps.length === 1 ? '' : 's'}${mapsFrom ? ` from ${mapsFrom}` : ''}. `);
+        if (agent.online && !canReadMaps())
+            line.append('The agent on your PC is too old to read them: download it again from the ', link('/', 'Generate page'), ' and restart it. ');
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'link';
+        remove.textContent = 'Analyse without them';
+        remove.addEventListener('click', () => {
+            maps = [];
+            mapsFrom = null;
+            renderMaps();
+            if (song && report && canAnalyse())
+                analyse();
+        });
+        line.append(remove);
+    }
+
+    $('audio').addEventListener('change', (event) => { chooseFiles(event.target.files); event.target.value = ''; });
+    $('add-maps').addEventListener('change', (event) => { chooseFiles(event.target.files); event.target.value = ''; });
     const drop = $('drop');
     drop.addEventListener('dragover', (event) => { event.preventDefault(); drop.classList.add('over'); });
     drop.addEventListener('dragleave', () => drop.classList.remove('over'));
     drop.addEventListener('drop', (event) => {
         event.preventDefault();
         drop.classList.remove('over');
-        chooseSong(event.dataTransfer.files[0]);
+        chooseFiles(event.dataTransfer.files);
     });
 
     function updateAnalyse() {
         $('analyse').disabled = !song || busy || !canAnalyse();
         $('analyse').textContent = report ? 'Analyse again' : 'Analyse';
-        $('trial-analyse').disabled = !song || busy || !canAnalyse();
+        $('trial-analyse').disabled = !song || busy || !canAnalyse() || (report !== null && !oneTempo());
     }
 
     $('analyse').addEventListener('click', () => analyse());
@@ -155,14 +257,17 @@
         const form = new FormData();
         form.append('audio', song, song.name);
         form.append('request', JSON.stringify(request));
+        const sent = canReadMaps() ? maps : [];
+        for (const map of sent)
+            form.append('map', map.file, map.name);
         busy = true;
         pending = null;
         early = [];
         updateAnalyse();
-        setStage('Sending the song to your PC…');
+        setStage(sent.length ? `Sending the song and ${sent.length} map${sent.length === 1 ? '' : 's'} to your PC…` : 'Sending the song to your PC…');
         try {
             const started = await upload('/api/analyses', form);
-            pending = { id: started.jobId, request };
+            pending = { id: started.jobId, request, mapNames: sent.map((m) => m.name) };
             setStage('Waiting for your PC…');
             // A fast PC may have answered before the upload did.
             const missed = early.filter((m) => m.id === pending.id);
@@ -192,12 +297,12 @@
     }
 
     async function finished(seconds) {
-        const { id, request } = pending;
+        const { id, request, mapNames } = pending;
         try {
             const result = await api(`/api/analyses/${id}/result`);
             if (!pending || pending.id !== id)
                 return;
-            load(result, request);
+            load(result, request, mapNames);
             setStage(seconds === undefined ? 'Analysed on your PC.' : `Analysed in ${seconds.toFixed(1)} s on your PC.`, 'ok');
         } catch (error) {
             showError(error.message);
@@ -257,8 +362,9 @@
         return segments;
     }
 
-    // `request` is the timing set by hand the analysis was asked for: { bpm, offsetMs }, either missing.
-    function load(raw, request = {}) {
+    // `request` is the timing set by hand the analysis was asked for: { bpm, offsetMs }, either missing; `mapNames`
+    // the files of the maps sent with the song, in their order.
+    function load(raw, request = {}, mapNames = []) {
         const onsets = raw.onsets.map((o) => ({
             time: o.timeMs,
             strength: o.strength,
@@ -277,18 +383,22 @@
             byTime: [...onsets].sort((a, b) => a.time - b.time),       // sorted by when they were heard
             strongFrom: strengths.length ? strengths[Math.floor(strengths.length / 2)] : 0, // the stronger half of them
             ticks: [], offs: [], trend: [],
+            maps: (raw.maps || []).map((m) => prepareMap(m, mapNames[m.index] ?? `map ${m.index + 1}`)),
         };
         trial = null;
         loop = null;
         looping = false;
+        mapIndex = defaultMap();
         snapAll();
         view.start = 0;
         view.span = report.duration;
         $('viewer').hidden = false;
+        layout();
         renderFacts();
         renderSections();
         renderTrial();
         renderVerdict();
+        renderMap();
         renderLoop();
         resize();
         updateAnalyse();
@@ -619,12 +729,28 @@
         const base = report.segments[0];
         const same = report.segments.length === 1 && Math.abs(bpm - base.bpm) < 1e-6 && Math.abs(offset - base.start) < 0.005;
         trial = same ? null : { bpm, offset, segments: timingOf([{ start: offset, bpm, meter: base.meter }]) };
+        retimed();
+    }
+
+    // A map's own timing, all its timing points, as a trial.
+    function tryMapTiming(map) {
+        const first = map.segments[0];
+        trial = { bpm: first.bpm, offset: first.start, segments: map.segments, map: map.label };
+        retimed();
+    }
+
+    // Everything that follows the grid shown.
+    function retimed() {
         snapAll();
         renderTrial();
         renderVerdict();
+        renderMap();
         resetClicks();
         requestDraw();
     }
+
+    // Timing set by hand is one tempo: a trial of several (a map's) can be looked at, not analysed with.
+    const oneTempo = () => !trial || trial.segments.length === 1;
 
     const tried = () => trial ?? { bpm: report.segments[0].bpm, offset: report.segments[0].start };
 
@@ -635,12 +761,18 @@
         $('trial-bar').classList.toggle('trying', !!trial);
         $('trial-reset').hidden = !trial;
         $('trial-analyse').hidden = !trial;
+        $('trial-analyse').disabled = !song || busy || !canAnalyse() || !oneTempo();
+        $('trial-analyse').title = oneTempo() ? '' : 'Timing set by hand is one tempo for the whole song: this map has several timing points.';
         const note = $('trial-note');
         note.hidden = !trial;
-        note.textContent = 'Trying this timing: the grid, the clicks and the bottom lane follow it, and the onsets are snapped to it here as your PC would. Analyse with it to see exactly what the mapper gets.'
-            + (report.segments.length > 1 ? ` Timing set by hand is one tempo for the whole song, where the analysis found ${report.segments.length} sections.` : '');
+        if (trial?.map)
+            note.textContent = `Trying the timing of ${trial.map}${trial.segments.length > 1 ? ` (${trial.segments.length} timing points)` : ''}: the grid, the clicks and the bottom lane follow it, and the onsets are snapped to it here as your PC would.`
+                + (oneTempo() ? ' Analyse with it to see exactly what the mapper gets.' : ' Timing set by hand is one tempo for the whole song, so it can be looked at here, not analysed or generated with.');
+        else
+            note.textContent = 'Trying this timing: the grid, the clicks and the bottom lane follow it, and the onsets are snapped to it here as your PC would. Analyse with it to see exactly what the mapper gets.'
+                + (report.segments.length > 1 ? ` Timing set by hand is one tempo for the whole song, where the analysis found ${report.segments.length} sections.` : '');
         const request = report.request;
-        $('to-generate').textContent = trial || request.bpm !== undefined || request.offsetMs !== undefined
+        $('to-generate').textContent = (trial && oneTempo()) || (!trial && (request.bpm !== undefined || request.offsetMs !== undefined))
             ? 'Generate with this timing →'
             : 'Generate a mapset from this song →';
     }
@@ -655,11 +787,7 @@
     $('trial-offset').addEventListener('change', () => tryTiming(tried().bpm, Number($('trial-offset').value)));
     $('trial-reset').addEventListener('click', () => {
         trial = null;
-        snapAll();
-        renderTrial();
-        renderVerdict();
-        resetClicks();
-        requestDraw();
+        retimed();
     });
     $('trial-analyse').addEventListener('click', () => {
         const current = tried();
@@ -672,7 +800,7 @@
     // for. Detected timing isn't passed on: the generator detects it the same way, sections and all.
     $('to-generate').addEventListener('click', async () => {
         const query = new URLSearchParams({ from: 'analysis' });
-        const timing = trial ? { bpm: trial.bpm, offsetMs: trial.offset } : report.request;
+        const timing = trial ? (oneTempo() ? { bpm: trial.bpm, offsetMs: trial.offset } : {}) : report.request;
         if (timing.bpm !== undefined)
             query.set('bpm', bpmText(timing.bpm));
         if (timing.offsetMs !== undefined)
@@ -684,6 +812,208 @@
         }
         location.href = `/?${query}`;
     });
+
+    // ---- a map to compare with -----------------------------------------------------------------------------------
+
+    // The maps that came with the song were read on the PC by osu!'s own code: their timing, notes and star rating.
+    let mapIndex = -1; // the one compared with (its index among those sent), or -1
+
+    function prepareMap(m, name) {
+        const notes = (m.notes || []).map((n) => ({ time: n.timeMs, kat: n.kat, big: n.big }));
+        const rolls = (m.rolls || []).map((r) => ({ start: r.startMs, end: r.endMs, swell: r.swell, big: r.big }));
+        return {
+            index: m.index,
+            name,
+            problem: m.problem,
+            label: m.problem ? name : `${m.version || name}${m.creator ? ` (${m.creator})` : ''}`,
+            stars: m.starRating,
+            audioFile: m.audioFile,
+            segments: m.problem || !(m.timing || []).length ? [] : timingOf(m.timing.map((s) => ({ start: s.startMs, bpm: s.bpm, meter: s.beatsPerMeasure }))),
+            notes,
+            rolls,
+            hits: [...notes.map((n) => n.time), ...rolls.map((r) => r.start)].sort((a, b) => a - b),
+        };
+    }
+
+    const usableMaps = () => report.maps.filter((m) => !m.problem && m.hits.length && m.segments.length);
+    const currentMap = () => report?.maps.find((m) => m.index === mapIndex) ?? null;
+
+    // The busiest map: the most to compare.
+    function defaultMap() {
+        const usable = usableMaps();
+        return usable.length ? usable.reduce((best, m) => (m.hits.length > best.hits.length ? m : best)).index : -1;
+    }
+
+    // The map's beats, over the stretch it has notes in, against the nearest beat of `segments`: how far each is, how
+    // many are within 20 ms (as timing-eval counts a map's beats on our grid), how many fall between the beats.
+    function beatsAgainst(map, segments) {
+        const from = map.hits[0];
+        const to = map.hits[map.hits.length - 1];
+        const deltas = [];
+        map.segments.forEach((s, i) => {
+            const a = Math.max(from, i === 0 ? -Infinity : s.start);
+            const b = Math.min(to, i + 1 < map.segments.length ? map.segments[i + 1].start - 1e-6 : Infinity);
+            for (let k = Math.ceil((a - s.start) / s.beat - 1e-9); s.start + k * s.beat <= b; k++) {
+                const t = s.start + k * s.beat;
+                const ours = segments[segmentIndexAt(t, segments)];
+                deltas.push({ d: t - (ours.start + Math.round((t - ours.start) / ours.beat) * ours.beat), beat: ours.beat });
+            }
+        });
+        if (!deltas.length)
+            return null;
+        const near = deltas.filter((x) => Math.abs(x.d) <= x.beat / 4).map((x) => x.d).sort((a, b) => a - b);
+        return {
+            count: deltas.length,
+            within: deltas.filter((x) => Math.abs(x.d) <= 20).length / deltas.length,
+            between: deltas.filter((x) => Math.abs(x.d) > (x.beat * 3) / 8).length / deltas.length,
+            median: near.length ? near[near.length >> 1] : null,
+        };
+    }
+
+    // The map's notes (and roll starts) against the onsets heard nearest them: how many have one within 25 ms, and how
+    // late the onsets are heard against the notes (osu!'s timeline against the analysis's).
+    const matchMs = 25;
+    function notesAgainstOnsets(map) {
+        const onsets = report.byTime;
+        const diffs = [];
+        for (const t of map.hits) {
+            const i = firstFrom(onsets, t, 'time');
+            let best = null;
+            for (const o of [onsets[i - 1], onsets[i]])
+                if (o && (best === null || Math.abs(o.time - t) < Math.abs(best)))
+                    best = o.time - t;
+            if (best !== null && Math.abs(best) <= matchMs)
+                diffs.push(best);
+        }
+        diffs.sort((a, b) => a - b);
+        return { count: map.hits.length, matched: diffs.length / map.hits.length, median: diffs.length ? diffs[diffs.length >> 1] : null };
+    }
+
+    const tempoRatios = [[2, 'double'], [0.5, 'half'], [1.5, '1.5 times'], [2 / 3, 'two thirds of'], [4 / 3, 'four thirds of'], [0.75, 'three quarters of'], [3, 'three times'], [1 / 3, 'a third of']];
+    const percent = (share) => `${Math.round(share * 100)}%`;
+
+    function renderMap() {
+        const box = $('map-box');
+        box.replaceChildren();
+        const usable = report ? usableMaps() : [];
+        const unread = report ? report.maps.filter((m) => m.problem || !m.hits.length) : [];
+        box.hidden = !report || !report.maps.length;
+        if (box.hidden)
+            return;
+        const items = []; // { warn, text, fix }
+        const map = currentMap();
+
+        const head = document.createElement('div');
+        head.className = 'maphead';
+        if (map) {
+            head.append('Compared with ');
+            const select = document.createElement('select');
+            select.id = 'map-select';
+            select.setAttribute('aria-label', 'The map compared with');
+            for (const m of usable) {
+                const option = document.createElement('option');
+                option.value = String(m.index);
+                option.textContent = `${m.label} · ${m.stars.toFixed(2)}★ · ${m.hits.length} notes`;
+                option.selected = m.index === mapIndex;
+                select.append(option);
+            }
+            select.addEventListener('change', () => {
+                mapIndex = Number(select.value);
+                if (trial?.map)
+                    trial = null;
+                layout();
+                retimed();
+            });
+            head.append(select);
+            const tryIt = document.createElement('button');
+            tryIt.type = 'button';
+            tryIt.className = 'chip';
+            tryIt.textContent = 'Try its timing';
+            tryIt.disabled = trial?.map === map.label;
+            tryIt.addEventListener('click', () => tryMapTiming(map));
+            head.append(tryIt);
+        } else {
+            head.append('None of the maps sent could be compared.');
+        }
+        const stop = document.createElement('button');
+        stop.type = 'button';
+        stop.className = 'link';
+        stop.textContent = 'Stop comparing';
+        stop.addEventListener('click', () => {
+            if (trial?.map)
+                trial = null;
+            report.maps = [];
+            mapIndex = -1;
+            maps = [];
+            mapsFrom = null;
+            renderMaps();
+            layout();
+            retimed();
+        });
+        head.append(stop);
+        box.append(head);
+
+        if (map) {
+            const tempos = map.segments.map((s) => `${+s.bpm.toFixed(2)}`).filter((t, i, all) => i === 0 || t !== all[i - 1]);
+            items.push({ text: map.segments.length === 1
+                ? `Its timing: ${tempos[0]} BPM from ${+map.segments[0].start.toFixed(2)} ms.`
+                : `Its timing: ${map.segments.length} timing points (${tempos.join(' → ')} BPM), from ${+map.segments[0].start.toFixed(2)} ms.` });
+
+            if (trial?.map === map.label) {
+                items.push({ text: 'You are trying its timing: the verdict above and the bottom lane read the onsets against it.' });
+            } else {
+                const segments = grid();
+                const ours = trial ? 'the timing you are trying' : 'our grid';
+                const theirs = map.segments[segmentIndexAt(map.hits[0], map.segments)];
+                const mine = segments[segmentIndexAt(map.hits[0], segments)];
+                const ratio = mine.bpm / theirs.bpm;
+                const beats = beatsAgainst(map, segments);
+                const within = beats ? `${percent(beats.within)} of its beats are within 20 ms of a beat of ${ours}` : '';
+                if (Math.abs(ratio - 1) < 0.001) {
+                    const late = beats?.median ?? 0;
+                    items.push({
+                        warn: beats && beats.within < 0.8,
+                        text: `It has the tempo of ${ours}; its beats are ${Math.abs(late) < 0.5 ? 'on' : `${Math.abs(late).toFixed(0)} ms ${late > 0 ? 'later than' : 'earlier than'}`} ${trial ? 'those' : 'ours'} (median): ${within}.`,
+                    });
+                    if (beats && beats.between >= 0.5)
+                        items.push({ warn: true, text: `Most of its beats fall between ${trial ? 'those of the timing tried' : 'ours'}: one of the two grids is half a beat off.` });
+                } else if (Math.abs(ratio - 1) < 0.05) {
+                    items.push({ warn: true, text: `Its tempo is ${bpmText(theirs.bpm)} BPM, ${ours} ${bpmText(mine.bpm)}: ${within}.` });
+                } else {
+                    const named = tempoRatios.find(([r]) => Math.abs(ratio / r - 1) < 0.01);
+                    items.push({
+                        warn: true,
+                        text: named
+                            ? `The tempo of ${ours} is ${named[1]} its tempo (${bpmText(mine.bpm)} against ${bpmText(theirs.bpm)} BPM): ${within}.`
+                            : `Its tempo (${bpmText(theirs.bpm)} BPM) and that of ${ours} (${bpmText(mine.bpm)} BPM, where its notes start) don't match${within ? `: ${within}` : ''}.`,
+                    });
+                }
+            }
+
+            const notes = notesAgainstOnsets(map);
+            items.push(notes.median === null
+                ? { warn: true, text: `None of its ${notes.count} notes has an onset within ${matchMs} ms of it: is it a map of this song?` }
+                : {
+                    warn: notes.matched < 0.5,
+                    text: `${percent(notes.matched)} of its ${notes.count} notes have an onset within ${matchMs} ms; those onsets are heard ${Math.abs(notes.median) < 0.5 ? 'right on' : `${Math.abs(notes.median).toFixed(0)} ms ${notes.median > 0 ? 'after' : 'before'}`} the notes (median).`,
+                });
+            if (map.audioFile && song && map.audioFile.toLowerCase() !== song.name.toLowerCase())
+                items.push({ text: `It plays “${map.audioFile}”, and the song analysed is “${song.name}”: if that's another file, its timing may not fit this one.` });
+        }
+        if (unread.length) {
+            const shown = unread.slice(0, 3).map((m) => `${m.name}: ${m.problem || 'it has no notes.'}`);
+            items.push({ text: `${unread.length === 1 ? 'One map' : `${unread.length} maps`} couldn't be compared. ${shown.join(' ')}${unread.length > 3 ? ' …' : ''}` });
+        }
+
+        const list = document.createElement('ul');
+        for (const item of items) {
+            const li = document.createElement('li');
+            li.className = item.warn ? 'warn' : 'info';
+            li.textContent = item.text;
+            list.append(li);
+        }
+        box.append(list);
+    }
 
     // ---- facts ---------------------------------------------------------------------------------------------------
 
@@ -983,8 +1313,24 @@
         g.fillRect(x(now()) - 1, 0, 2, h);
     }
 
-    // Lanes of the timeline, top to bottom.
-    const lanes = { ruler: [0, 20], spectrum: [22, 122], strength: [126, 216], onsets: [220, 304], timing: [308, 420] };
+    // Lanes of the timeline, top to bottom ([top, bottom] each), laid out for what there is to show.
+    let lanes = {};
+    let fine = [0, 0]; // where the beat's subdivisions are drawn: down through the lanes of single hits
+    const laneSizes = { ruler: 20, spectrum: 100, strength: 90, onsets: 84, map: 72, timing: 112 };
+
+    function layout() {
+        const order = ['ruler', 'spectrum', 'strength', 'onsets', ...(currentMap() ? ['map'] : []), 'timing'];
+        lanes = {};
+        let y = 0;
+        for (const name of order) {
+            lanes[name] = [y, y + laneSizes[name]];
+            y += laneSizes[name] + (name === 'ruler' ? 2 : 4);
+        }
+        fine = [lanes.spectrum[0], (lanes.map || lanes.onsets)[1]];
+        timeline.style.height = `${y}px`;
+        requestDraw();
+    }
+    layout();
 
     function drawTimeline() {
         const { g, w, h } = fit(timeline);
@@ -996,6 +1342,7 @@
         drawGrid(g, w, h, pps, x);
         drawStrength(g, w, pps);
         drawOnsets(g, w, pps, x);
+        drawMap(g, w, pps, x);
         drawTiming(g, w, x);
 
         if (loop) {
@@ -1017,6 +1364,7 @@
             ['spectrum (low → high)', lanes.spectrum],
             ['onset strength', lanes.strength],
             ['onsets, on their tick', lanes.onsets],
+            ...(lanes.map ? [[`map: ${currentMap().label}, its own beats in orange`, lanes.map]] : []),
             ['timing: onsets against the quarter beats (late ↑ early ↓)', lanes.timing],
         ];
         for (const [name, [top]] of names) {
@@ -1037,7 +1385,7 @@
         if (hover !== null) {
             g.globalAlpha = 0.35;
             g.fillStyle = colors.text;
-            g.fillRect(x(hover) - 0.5, lanes.spectrum[0], 1, h - lanes.spectrum[0]);
+            g.fillRect(x(hover) - 0.5, fine[0], 1, h - fine[0]);
             g.globalAlpha = 1;
         }
     }
@@ -1078,7 +1426,7 @@
     }
 
     function drawGrid(g, w, h, pps, x) {
-        const top = lanes.spectrum[0];
+        const top = fine[0];
         const end = view.start + view.span;
         g.font = '11px system-ui, sans-serif';
         const segments = grid();
@@ -1110,7 +1458,7 @@
                                 continue;
                             const st = t + (k * s.beat) / d;
                             if (st < from || st > to) continue;
-                            line(g, x(st), top, lanes.onsets[1], colors.snap[d], d % 3 === 0 ? 0.55 : 0.45, 1, d % 3 === 0);
+                            line(g, x(st), top, fine[1], colors.snap[d], d % 3 === 0 ? 0.55 : 0.45, 1, d % 3 === 0);
                         }
                     }
                 }
@@ -1310,6 +1658,43 @@
         }
         g.stroke();
         g.globalAlpha = 1;
+    }
+
+    // The map compared with: its own bars (full height) and beats (the lane's foot), in orange over our grid's lines,
+    // so a map timed apart from the analysis shows as two sets of lines apart.
+    function drawMap(g, w, pps, x) {
+        const map = currentMap();
+        if (!map || !lanes.map)
+            return;
+        const [top, bottom] = lanes.map;
+        g.globalAlpha = 0.07;
+        g.fillStyle = colors.warn;
+        g.fillRect(0, top, w, bottom - top);
+        g.globalAlpha = 1;
+        const end = view.start + view.span;
+        g.font = '11px system-ui, sans-serif';
+        map.segments.forEach((s, i) => {
+            const from = Math.max(view.start, i === 0 ? -Infinity : s.start);
+            const to = Math.min(end, i + 1 < map.segments.length ? map.segments[i + 1].start : Infinity);
+            if (from >= to)
+                return;
+            const beatPx = s.beat * pps;
+            let every = 1;
+            while (beatPx * s.meter * every < 14) every *= 2;
+            for (let b = Math.ceil((from - s.start) / s.beat - 1e-9); s.start + b * s.beat <= to; b++) {
+                const t = s.start + b * s.beat;
+                const inBar = ((b % s.meter) + s.meter) % s.meter;
+                const bar = Math.floor(b / s.meter);
+                if (inBar === 0 && ((bar % every) + every) % every === 0)
+                    line(g, x(t), top, bottom, colors.warn, beatPx >= 10 ? 0.95 : 0.5, beatPx >= 10 ? 1.5 : 1);
+                else if (inBar !== 0 && beatPx >= 6)
+                    line(g, x(t), bottom - (bottom - top) * 0.3, bottom, colors.warn, 0.8, 1);
+            }
+            if (i > 0 && s.start >= view.start && s.start <= end) {
+                g.fillStyle = colors.warn;
+                g.fillText(`${+s.bpm.toFixed(2)} BPM`, x(s.start) + 4, bottom - 4);
+            }
+        });
     }
 
     function nearestOnset(ms, withinMs) {

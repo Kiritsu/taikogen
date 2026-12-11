@@ -1,6 +1,7 @@
 using TaikoMapper.Audio.Decoding;
 using TaikoMapper.Audio.Grid;
 using TaikoMapper.Audio.Onsets;
+using TaikoMapper.Audio.Timing;
 using TaikoMapper.Domain.Rhythm;
 using TaikoMapper.Remote;
 
@@ -36,12 +37,33 @@ public static class SongAnalyzer
         ArgumentNullException.ThrowIfNull(audio);
         ArgumentNullException.ThrowIfNull(request);
         // As generation does (StyleGenerator): the same analysers, so the page shows what the model is given.
-        var analysis = new RhythmAnalyzer().Analyze(audio, request.Bpm, request.OffsetMs);
+        // The trace only records what timing detection weighed: the timing is the same as without it.
+        var trace = new TimingTrace();
+        var analysis = new RhythmAnalyzer().Analyze(audio, request.Bpm, request.OffsetMs, trace);
         var picker = new OnsetPeakPicker();
         var grid = new GridAnalyzer(picker: picker).Build(analysis);
         var spectrum = new SpectralFluxAnalyzer(SpectrumFrameSize, SpectrumHopSize, SpectrumBands).Analyze(audio);
-        return Report(audio, analysis, grid, spectrum, picker);
+        return Report(audio, analysis, grid, spectrum, picker) with { Internals = Internals(trace) };
     }
+
+    private static AnalysisInternals Internals(TimingTrace trace) => new(
+        [.. trace.TempoWindows.Select(w => new AnalysisTempoWindow(Round(w.CenterMs, 1), Round(w.RawBpm, 2), Round(w.SmoothedBpm, 2), Round(w.SnappedBpm, 2)))],
+        [.. trace.RegionsFound.Select(r => new AnalysisRegion(Round(r.StartMs, 1), Round(r.EndMs, 1), Round(r.Bpm, 3)))],
+        [.. trace.Regions.Select(r => new AnalysisRegionTiming(
+            Round(r.StartMs, 1),
+            Round(r.EndMs, 1),
+            Round(r.EstimatedBpm, 3),
+            r.RefinedBpm is { } refined ? Round(refined, 3) : null,
+            Round(r.Bpm, 3),
+            Round(r.FoldOffsetMs, 2),
+            [.. r.BandVotes.Select(v => Round(v, 3))],
+            Round(r.FirstOnsetVote, 3),
+            Round(r.SectionStartVote, 3),
+            r.HalfBeatShifted,
+            Round(r.OffsetMs, 2),
+            [.. r.SlopeWindows.Select(w => new AnalysisPhasePoint(Round(w.CenterMs, 1), Round(w.PhaseMs, 2)))],
+            r.DriftToleranceMs is { } tolerance ? Round(tolerance, 1) : null,
+            [.. r.DriftWindows.Select(w => new AnalysisDriftPoint(Round(w.CenterMs, 1), Round(w.DriftMs, 2), w.Reanchored))]))]);
 
     private static AnalysisReport Report(MonoAudio audio, RhythmAnalysis analysis, RhythmGrid grid, OnsetEnvelope spectrum, OnsetPeakPicker picker)
     {

@@ -97,9 +97,15 @@ The page plays the song from the browser (it never downloads it back) and draws 
 - **the timing lane**: each onset's distance to the nearest quarter beat (late up, early down; ±30 ms fills it), and the
   trend of the stronger half of them (a weighted median over 4 s). On a well-timed song the trend lies on the middle
   line; a wrong offset moves it off, a slightly wrong tempo tilts it, and a step is the beat moving. Snapping can't show
-  this: the 1/12 and 1/16 ticks catch nearly every onset within a few ms, so a grid 20 ms off still snaps.
+  this: the 1/12 and 1/16 ticks catch nearly every onset within a few ms, so a grid 20 ms off still snaps;
+- **the internals lane** (**Internals**, off at first, remembered): what timing detection weighed (`TimingTrace`,
+  [docs/02](02-audio-analysis.md)) — the tempo of each 8 s window as found and snapped, the regions found (dashed) and
+  used, and below each window's beat phase with the straight line its tempo was refined from (its slope in ms a
+  minute), or with a BPM given by hand the drift against the last anchor, its tolerance and the re-anchors; a table
+  under the sections gives each region's tempo found → refined → used, where the beat fold put the beat, the half-beat
+  votes and their total (a close call when near 0) and its first beat.
 
-Above the timeline, **the verdict** reads that lane for the person: the timing looks right, or the hits land N ms
+Above the timeline, **the verdict** reads the timing lane for the person: the timing looks right, or the hits land N ms
 late or early (with the first beat to try), drift from the song's first third to its last (with the tempo and first
 beat a straight line through them gives), fall more between the beats than on them (half a beat off?), mostly miss
 the grid, or the tempo detection nearly chose half, double or 1.5×. Its thresholds were measured on 400 ranked maps
@@ -221,5 +227,6 @@ many, empty or too large ones, or maps for an agent that can't read them, are re
 checks the model cache (downloaded once, replaced when retrained, refused when the download doesn't match its version),
 that kept mapsets never overwrite each other, and the analysis report (a kick track's tempo and onsets, its signals'
 sizes, timing set by hand, how the onsets were picked — every one a peak over its bar — the waveform (silence, then
-each kick), and the names the page reads), and the maps read with it (a taiko map's timing, notes,
+each kick), how the timing was found (tempo windows when detected, drift with a BPM given, nothing with both), and
+the names the page reads), and the maps read with it (a taiko map's timing, notes,
 rolls and star rating; a map for another mode or a file that isn't one says why, in its place).

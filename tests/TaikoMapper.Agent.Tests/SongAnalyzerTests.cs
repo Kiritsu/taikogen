@@ -92,6 +92,24 @@ public class SongAnalyzerTests
     }
 
     [Test]
+    public void The_report_says_how_the_timing_was_found()
+    {
+        var detected = SongAnalyzer.Analyze(Kicks(120, 250, 24), new AnalysisRequest());
+        var byHand = SongAnalyzer.Analyze(Kicks(120, 250, 24), new AnalysisRequest(Bpm: 120));
+        var pinned = SongAnalyzer.Analyze(Kicks(120, 250, 8), new AnalysisRequest(Bpm: 120, OffsetMs: 250));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(detected.Internals!.TempoWindows, Is.Not.Empty);
+            Assert.That(detected.Internals.Regions.Select(r => r.Bpm), Is.EqualTo(detected.Timing.Segments.Select(s => s.Bpm)));
+            Assert.That(detected.Internals.Regions[0].OffsetMs, Is.EqualTo(detected.Timing.Segments[0].StartMs).Within(0.01));
+            Assert.That(byHand.Internals!.TempoWindows, Is.Empty, "no tempo detection with a BPM given");
+            Assert.That(byHand.Internals.Regions.Single().DriftToleranceMs, Is.Not.Null);
+            Assert.That(pinned.Internals!.Regions, Is.Empty, "nothing detected with both given");
+        });
+    }
+
+    [Test]
     public void Timing_set_by_hand_is_used()
     {
         var report = SongAnalyzer.Analyze(Kicks(120, 250, 8), new AnalysisRequest(Bpm: 100, OffsetMs: 40));
@@ -124,6 +142,12 @@ public class SongAnalyzerTests
             Assert.That(Names(root.GetProperty("onsets")[0]), Is.SupersetOf(new[] { "timeMs", "strength", "snappedMs", "divisor", "residualMs", "onTick" }));
             Assert.That(Names(root.GetProperty("peaks")), Is.SupersetOf(new[] { "threshold", "separationMs" }));
             Assert.That(Names(root.GetProperty("waveform")), Is.SupersetOf(new[] { "frameRate", "values" }));
+            Assert.That(Names(root.GetProperty("internals")), Is.SupersetOf(new[] { "tempoWindows", "regionsFound", "regions" }));
+            Assert.That(Names(root.GetProperty("internals").GetProperty("regions")[0]), Is.SupersetOf(new[]
+            {
+                "startMs", "endMs", "estimatedBpm", "refinedBpm", "bpm", "foldOffsetMs", "bandVotes", "firstOnsetVote",
+                "sectionStartVote", "halfBeatShifted", "offsetMs", "slope", "driftToleranceMs", "drift",
+            }));
         });
     }
 }

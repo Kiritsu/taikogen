@@ -137,6 +137,14 @@ The result is conservative by design: constant-tempo songs stay one tempo.
 How well all this works is measured, not guessed: `timing-eval` reports the share of a map's own beats,
 over the whole song, that land within 20 ms of the automatic grid.
 
+Every decision can be looked at: given a [`TimingTrace`](../src/TaikoMapper.Audio/Timing/TimingTrace.cs)
+(`RhythmAnalyzer.Analyze(…, trace)`), detection records the tempo windows (as found, median-filtered, snapped),
+the regions before and after merging, and for each region the tempo found, refined (with the phase slope and its
+windows) and used, where the beat fold put the beat, each half-beat vote (bands 1–4, the first onset, the section
+starts) and, for a BPM given by hand, the drift per window and the re-anchors. It only records: the timing is the
+same with or without one (tested on synthetic tracks and checked on corpus songs). The analysis page shows it
+([docs/08](08-website.md), 8.3).
+
 Manual `--bpm`/`--offset` always override detection — fully automatic timing is the hardest part of the
 whole system and will be wrong on some tracks. The [`timing-eval`](06-cli.md) command scores the
 detector against a folder of real maps' human timing points, so its accuracy is measurable.

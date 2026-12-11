@@ -392,6 +392,7 @@
             peaks: raw.peaks ? { threshold: bytes(raw.peaks.threshold), separation: raw.peaks.separationMs } : null,
             // each frame's lowest and highest sample, 128 for silence (older agents: none)
             waveform: raw.waveform ? { rate: raw.waveform.frameRate, values: bytes(raw.waveform.values) } : null,
+            internals: raw.internals ?? null, // what timing detection weighed and decided (older agents: none)
             spectrum: { rate: raw.spectrum.frameRate, first: raw.spectrum.firstMs, bands: raw.spectrum.bands, values: bytes(raw.spectrum.values) },
             onsets,                                                     // sorted by where they're drawn (snapAll)
             byTime: [...onsets].sort((a, b) => a.time - b.time),       // sorted by when they were heard
@@ -1230,6 +1231,68 @@
     }
 
     // The analysis's timing sections, when it found several: where each starts, its tempo, and how its onsets sit.
+    // What timing detection weighed, region by region: the tempo found, refined and used; where the beat fold put the
+    // beat and how the half-beat vote went.
+    function renderInternals() {
+        const box = $('internals');
+        box.replaceChildren();
+        const data = report?.internals;
+        box.hidden = !showingInternals();
+        if (box.hidden)
+            return;
+        const title = document.createElement('h3');
+        title.textContent = 'Timing internals: what detection weighed (click a region to go there)';
+        const summary = document.createElement('p');
+        summary.className = 'hint';
+        const tolerance = data.regions[0]?.driftToleranceMs;
+        summary.textContent = data.tempoWindows.length
+            ? `Tempo found in ${data.tempoWindows.length} windows of 8 s, every 4 s: ${data.regionsFound.length} region${data.regionsFound.length === 1 ? '' : 's'}, `
+                + `${data.regions.length} after merging those another region's tempo explains as well. Each region's tempo is refined from how its beat's phase slides `
+                + '(the slope in the lane), and taken as a whole number within 0.3 BPM.'
+            : `A BPM was given by hand, so no tempo was detected: the beat's phase is tracked in 8 s windows, every 2 s, and a new segment starts where it drifts past ±${tolerance ?? '?'} ms.`;
+        const table = document.createElement('table');
+        table.innerHTML = '<thead><tr><th>Region</th><th>From</th><th>Tempo</th><th>Beat folds at</th><th>Half-beat vote: bands 1–4 · first onset · sections</th><th>Total</th><th>First beat</th></tr></thead>';
+        const body = document.createElement('tbody');
+        const signed = (v) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(2)}`;
+        data.regions.forEach((r, i) => {
+            const vote = r.bandVotes.reduce((a, b) => a + b, 0) + r.firstOnsetVote + r.sectionStartVote;
+            const tempo = [`${+r.estimatedBpm.toFixed(2)} found`];
+            if (r.refinedBpm !== null && r.refinedBpm !== undefined)
+                tempo.push(`${+r.refinedBpm.toFixed(2)} refined`);
+            if (Math.abs(r.bpm - (r.refinedBpm ?? r.estimatedBpm)) > 1e-6)
+                tempo.push(`${+r.bpm.toFixed(2)} used`);
+            const cells = [
+                `${i + 1}`,
+                clockText(r.startMs),
+                tempo.join(' → '),
+                `${+r.foldOffsetMs.toFixed(1)} ms`,
+                r.bandVotes.length ? `${r.bandVotes.map(signed).join(' ')} · ${signed(r.firstOnsetVote)} · ${signed(r.sectionStartVote)}` : 'no bands to vote',
+                r.bandVotes.length ? `${signed(vote)}: ${r.halfBeatShifted ? 'moved half a beat' : 'kept'}` : 'kept',
+                `${+r.offsetMs.toFixed(1)} ms`,
+            ];
+            const row = document.createElement('tr');
+            for (const text of cells) {
+                const cell = document.createElement('td');
+                cell.textContent = text;
+                row.append(cell);
+            }
+            if (r.bandVotes.length && Math.abs(vote) < 0.5)
+                row.children[5].className = 'warn'; // a close call
+            row.addEventListener('click', () => {
+                view.start = r.startMs - view.span * 0.1;
+                clampView();
+                seek(Math.max(0, r.startMs));
+            });
+            body.append(row);
+        });
+        table.append(body);
+        const note = document.createElement('p');
+        note.className = 'hint';
+        note.textContent = 'Folding the flux into one beat finds where the beat repeats, but it can lock onto the off-beat. Then each band votes the log of its attacks half a beat away over those here (positive: the other half), '
+            + 'and the song\'s first strong onset and its biggest rises in loudness vote for the half they fall on; a positive total moves the beat half a beat. A total near 0 was a close call.';
+        box.append(title, summary, table, note);
+    }
+
     function renderSections() {
         const box = $('sections');
         box.replaceChildren();
@@ -1444,11 +1507,16 @@
     // Lanes of the timeline, top to bottom ([top, bottom] each), laid out for what there is to show.
     let lanes = {};
     let fine = [0, 0]; // where the beat's subdivisions are drawn: down through the lanes of single hits
-    const laneSizes = { ruler: 20, waveform: 56, spectrum: 100, strength: 90, onsets: 84, map: 60, timing: 112 };
+    const laneSizes = { ruler: 20, waveform: 56, spectrum: 100, strength: 90, onsets: 84, map: 60, timing: 112, internals: 130 };
+    const showingInternals = () => report?.internals?.regions?.length && $('show-internals').checked;
 
     function layout() {
         const wave = report?.waveform && $('show-wave').checked;
-        const order = ['ruler', ...(wave ? ['waveform'] : []), 'spectrum', 'strength', 'onsets', ...(currentMap() ? ['map'] : []), 'timing'];
+        const order = ['ruler', ...(wave ? ['waveform'] : []), 'spectrum', 'strength', 'onsets', ...(currentMap() ? ['map'] : []), 'timing',
+            ...(showingInternals() ? ['internals'] : [])];
+        $('internals-toggle').hidden = !report?.internals?.regions?.length;
+        if (report)
+            renderInternals();
         $('map-mix').hidden = !currentMap();
         $('wave-toggle').hidden = !report?.waveform;
         lanes = {};
@@ -1476,6 +1544,7 @@
         drawOnsets(g, w, pps, x);
         drawMap(g, w, pps, x);
         drawTiming(g, w, x);
+        drawInternals(g, w, x);
 
         if (loop) {
             const a = x(loop.start);
@@ -1499,6 +1568,9 @@
             ['onsets, on their tick', lanes.onsets],
             ...(lanes.map ? [[`map: ${currentMap().label} — its notes, and its own beats in orange`, lanes.map]] : []),
             ['timing: onsets against the quarter beats (late ↑ early ↓)', lanes.timing],
+            ...(lanes.internals ? [[report.internals.tempoWindows.length
+                ? 'internals: tempo per 8 s window (dots as found, blue snapped), regions (orange found, white used) · beat phase per window and its slope'
+                : 'internals: the beat\'s drift per window against the last anchor, and where it re-anchored', lanes.internals]] : []),
         ];
         for (const [name, [top]] of names) {
             const width = g.measureText(name).width + 8;
@@ -1564,6 +1636,121 @@
             }
         }
         g.globalAlpha = 1;
+    }
+
+    // What timing detection weighed: above, the tempo of each 8 s window (as found, then snapped to the song's tempo
+    // where it's a simple ratio of it) and the regions it split the song into (found, and used after merging);
+    // below, each window's beat phase — the slope that refined a region's tempo, or with a BPM given by hand the drift
+    // against the last anchor, its tolerance and the re-anchors.
+    function drawInternals(g, w, x) {
+        if (!lanes.internals)
+            return;
+        const data = report.internals;
+        const [top, bottom] = lanes.internals;
+        const split = top + 22 + (bottom - top - 22) * 0.55;
+        const end = view.start + view.span;
+        g.globalAlpha = 0.05;
+        g.fillStyle = colors.text;
+        g.fillRect(0, top, w, bottom - top);
+        g.globalAlpha = 1;
+        segment(g, 0, split, w, split, colors.border, 1, 1);
+        g.font = '10px system-ui, sans-serif';
+
+        // tempo
+        if (data.tempoWindows.length) {
+            const used = data.regions.map((r) => r.bpm);
+            const values = [...used, ...data.regionsFound.map((r) => r.bpm), ...data.tempoWindows.map((t) => t.snappedBpm)];
+            const lo = Math.min(...values) * 0.9;
+            const hi = Math.max(...values) * 1.1;
+            const [y0, y1] = [top + 20, split - 4];
+            const y = (bpm) => y1 - (Math.max(lo, Math.min(hi, bpm)) - lo) / (hi - lo) * (y1 - y0);
+            for (const r of data.regionsFound) {
+                if (r.endMs < view.start || r.startMs > end) continue;
+                g.strokeStyle = colors.warn;
+                g.lineWidth = 2;
+                g.setLineDash([4, 3]);
+                g.beginPath();
+                g.moveTo(x(r.startMs), y(r.bpm));
+                g.lineTo(x(r.endMs), y(r.bpm));
+                g.stroke();
+                g.setLineDash([]);
+            }
+            for (const r of data.regions) {
+                if (r.endMs < view.start || r.startMs > end) continue;
+                g.strokeStyle = colors.text;
+                g.lineWidth = 2;
+                g.beginPath();
+                g.moveTo(x(r.startMs), y(r.bpm));
+                g.lineTo(x(r.endMs), y(r.bpm));
+                g.stroke();
+                g.fillStyle = colors.text;
+                g.fillText(`${+r.bpm.toFixed(2)}`, Math.max(2, x(r.startMs)) + 3, y(r.bpm) - 3);
+            }
+            g.beginPath();
+            data.tempoWindows.forEach((t, i) => { if (i === 0) g.moveTo(x(t.centerMs), y(t.snappedBpm)); else g.lineTo(x(t.centerMs), y(t.snappedBpm)); });
+            g.strokeStyle = colors.kat;
+            g.lineWidth = 1.2;
+            g.stroke();
+            g.fillStyle = colors.muted;
+            for (const t of data.tempoWindows) {
+                if (t.centerMs < view.start - 4000 || t.centerMs > end + 4000) continue;
+                const off = t.rawBpm < lo || t.rawBpm > hi;
+                g.globalAlpha = off ? 0.45 : 0.9;
+                g.beginPath();
+                g.arc(x(t.centerMs), y(t.rawBpm), 2.2, 0, Math.PI * 2);
+                g.fill();
+            }
+            g.globalAlpha = 1;
+            g.fillStyle = colors.muted;
+            g.fillText(`${+hi.toFixed(0)}`, w - 26, y0 + 8);
+            g.fillText(`${+lo.toFixed(0)}`, w - 26, y1);
+        }
+
+        // phase
+        const [p0, p1] = [split + 4, bottom - 4];
+        const mid = (p0 + p1) / 2;
+        for (const r of data.regions) {
+            if (r.endMs < view.start || r.startMs > end) continue;
+            if (r.drift.length) {
+                const range = Math.max(10, r.driftToleranceMs * 1.3, ...r.drift.map((d) => Math.abs(d.driftMs)));
+                const y = (ms) => mid - (ms / range) * (p1 - p0) / 2;
+                for (const sign of [1, -1])
+                    segment(g, x(r.startMs), y(sign * r.driftToleranceMs), x(r.endMs), y(sign * r.driftToleranceMs), colors.warn, 0.7, 1, true);
+                g.beginPath();
+                r.drift.forEach((d, i) => { if (i === 0) g.moveTo(x(d.timeMs), y(d.driftMs)); else g.lineTo(x(d.timeMs), y(d.driftMs)); });
+                g.strokeStyle = colors.curve;
+                g.lineWidth = 1.2;
+                g.stroke();
+                for (const d of r.drift.filter((d) => d.reanchored)) {
+                    line(g, x(d.timeMs), p0, p1, colors.warn, 1, 2);
+                    g.fillStyle = colors.warn;
+                    g.fillText('re-anchor', x(d.timeMs) + 3, p0 + 9);
+                }
+            } else if (r.slope.length >= 3) {
+                // the windows' phase and the straight line through them: its slope is how far the tempo was off
+                const n = r.slope.length;
+                const mx = r.slope.reduce((s, p) => s + p.timeMs, 0) / n;
+                const my = r.slope.reduce((s, p) => s + p.phaseMs, 0) / n;
+                const sxx = r.slope.reduce((s, p) => s + (p.timeMs - mx) ** 2, 0);
+                const k = sxx > 0 ? r.slope.reduce((s, p) => s + (p.timeMs - mx) * (p.phaseMs - my), 0) / sxx : 0;
+                const fit = (t) => my + k * (t - mx);
+                const base = fit(r.slope[0].timeMs);
+                const range = Math.max(10, ...r.slope.map((p) => Math.abs(p.phaseMs - base)), Math.abs(fit(r.slope[n - 1].timeMs) - base));
+                const y = (ms) => mid - ((ms - base) / range) * (p1 - p0) / 2;
+                segment(g, x(r.slope[0].timeMs), y(fit(r.slope[0].timeMs)), x(r.slope[n - 1].timeMs), y(fit(r.slope[n - 1].timeMs)), colors.warn, 0.9, 1.5);
+                g.fillStyle = colors.curve;
+                for (const p of r.slope) {
+                    g.beginPath();
+                    g.arc(x(p.timeMs), y(p.phaseMs), 2, 0, Math.PI * 2);
+                    g.fill();
+                }
+                const perMinute = k * 60000;
+                if (x(r.startMs) < w - 60) {
+                    g.fillStyle = colors.muted;
+                    g.fillText(`${perMinute >= 0 ? '+' : '−'}${Math.abs(perMinute).toFixed(1)} ms/min`, Math.max(2, x(r.startMs)) + 3, p1 - 2);
+                }
+            }
+        }
     }
 
     function drawSpectrum(g, w, pps) {
@@ -1658,6 +1845,20 @@
                 g.fillText(label, x(s.start) + 4, 13);
             }
         }
+    }
+
+    // A line from (x0, y0) to (x1, y1).
+    function segment(g, x0, y0, x1, y1, color, alpha, width, dashed = false) {
+        g.globalAlpha = alpha;
+        g.strokeStyle = color;
+        g.lineWidth = width;
+        if (dashed) g.setLineDash([3, 3]);
+        g.beginPath();
+        g.moveTo(x0, y0);
+        g.lineTo(x1, y1);
+        g.stroke();
+        if (dashed) g.setLineDash([]);
+        g.globalAlpha = 1;
     }
 
     function line(g, at, top, bottom, color, alpha, width, dashed = false) {
@@ -1984,6 +2185,12 @@
                     ? `onset on ${divisorName[onset.divisor]}, strength ${Math.round(onset.strength * 100)}%, heard ${late}`
                     : `onset off the grid (heard ${late} for its nearest ${divisorName[onset.divisor]} tick), strength ${Math.round(onset.strength * 100)}%`);
             }
+            if (hoverLane === 'internals') {
+                const windows = report.internals.tempoWindows;
+                const near = windows.reduce((best, w) => (best === null || Math.abs(w.centerMs - ms) < Math.abs(best.centerMs - ms) ? w : best), null);
+                if (near && Math.abs(near.centerMs - ms) <= 2000)
+                    parts.push(`tempo window at ${clockText(near.centerMs).replace(/\.\d+$/, '')}: ${+near.rawBpm.toFixed(2)} BPM found, ${+near.smoothedBpm.toFixed(2)} smoothed, ${+near.snappedBpm.toFixed(2)} snapped`);
+            }
             if (hoverLane === 'strength') {
                 const s = report.strength;
                 const f = Math.round((ms - s.first) / (1000 / s.rate));
@@ -2015,6 +2222,20 @@
     } catch {
         // private browsing: shown
     }
+    try {
+        $('show-internals').checked = localStorage.getItem('taiko.internals') === 'on';
+    } catch {
+        // private browsing: hidden
+    }
+    $('show-internals').addEventListener('change', () => {
+        try {
+            localStorage.setItem('taiko.internals', $('show-internals').checked ? 'on' : 'off');
+        } catch {
+            // not remembered
+        }
+        layout();
+        resize();
+    });
     $('show-wave').addEventListener('change', () => {
         try {
             localStorage.setItem('taiko.waveform', $('show-wave').checked ? 'on' : 'off');

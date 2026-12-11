@@ -209,4 +209,83 @@ public class TimingAnalyzerTests
 
         Assert.That(regions, Has.Count.EqualTo(2));
     }
+    [Test]
+    public void A_trace_records_the_tempo_windows_and_regions_and_changes_nothing()
+    {
+        var odf = TwoTempoClickTrack(frames: 6891, splitFrame: 3445, bpm1: 160.0, bpm2: 200.0);
+        var trace = new TimingTrace();
+
+        var plain = new TimingAnalyzer().AnalyzeMultiTempo(odf, bpmPrior: 180.0);
+        var traced = new TimingAnalyzer().AnalyzeMultiTempo(odf, bpmPrior: 180.0, trace: trace);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(traced, Is.EqualTo(plain), "the same timing with a trace");
+            Assert.That(trace.TempoWindows, Has.Count.GreaterThan(5));
+            Assert.That(trace.TempoWindows.Select(w => w.CenterMs), Is.Ordered.Ascending);
+            Assert.That(trace.RegionsFound, Has.Count.GreaterThanOrEqualTo(trace.Regions.Count), "merging only removes regions");
+            Assert.That(trace.Regions.Select(r => r.Bpm), Is.EqualTo(plain.Select(s => s.Bpm)), "one region traced per segment");
+            Assert.That(trace.Regions.Select(r => r.OffsetMs), Is.EqualTo(plain.Select(s => s.StartMs)));
+            Assert.That(trace.Regions, Has.All.Matches<RegionTrace>(r => r.RefinedBpm is not null && r.SlopeWindows.Count >= 3), "each refined from its slope");
+            Assert.That(trace.Regions, Has.All.Matches<RegionTrace>(r => r.DriftToleranceMs is null && r.DriftWindows.Count == 0), "no drift tracking once refined");
+        });
+    }
+
+    [Test]
+    public void A_trace_records_the_drift_and_its_re_anchors_with_a_bpm_given()
+    {
+        var odf = ClickTrack(frames: 5200, impulsePeriodFrames: PeriodFrames(120.0) * 0.98);
+        var trace = new TimingTrace();
+
+        var plain = new TimingAnalyzer().Analyze(odf, bpm: 120.0);
+        var traced = new TimingAnalyzer().Analyze(odf, bpm: 120.0, trace: trace);
+
+        var region = trace.Regions.Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(traced, Is.EqualTo(plain));
+            Assert.That(trace.TempoWindows, Is.Empty, "no tempo detection with a BPM given");
+            Assert.That(region.RefinedBpm, Is.Null);
+            Assert.That(region.EstimatedBpm, Is.EqualTo(120.0));
+            Assert.That(region.DriftToleranceMs, Is.GreaterThanOrEqualTo(15.0));
+            Assert.That(region.DriftWindows.Count(w => w.Reanchored), Is.EqualTo(plain.Count - 1), "a re-anchor per segment after the first");
+            Assert.That(region.DriftWindows.Where(w => w.Reanchored), Has.All.Matches<DriftWindowTrace>(w => Math.Abs(w.DriftMs) > region.DriftToleranceMs));
+        });
+    }
+
+    [Test]
+    public void A_trace_records_how_the_half_beat_vote_went()
+    {
+        // A snare on each beat, a louder bass note and hi-hat off it: the vote decides which half is the beat.
+        const int bands = 6;
+        const int frames = 6891;
+        var period = PeriodFrames(150.0);
+        var flux = new double[frames];
+        var energy = new double[frames * bands];
+        for (var beat = 20.0; beat + period / 2 < frames; beat += period)
+        {
+            var on = (int)Math.Round(beat);
+            var off = (int)Math.Round(beat + period / 2);
+            flux[on] = 0.6;
+            energy[on * bands + 2] = energy[on * bands + 3] = 1.0;
+            flux[off] = 1.0;
+            energy[off * bands + 0] = energy[off * bands + 5] = 1.0;
+        }
+        var odf = new OnsetEnvelope(flux, SampleRate, HopSize, FrameSize, energy, bands);
+        var trace = new TimingTrace();
+
+        var segment = new TimingAnalyzer().Analyze(odf, bpm: 150.0, trace: trace)[0];
+
+        var region = trace.Regions[0];
+        Assert.Multiple(() =>
+        {
+            Assert.That(region.BandVotes, Has.Count.EqualTo(4), "bands 1–4");
+            Assert.That(region.BandVotes.Sum() + region.FirstOnsetVote + region.SectionStartVote, Is.EqualTo(region.Vote).Within(1e-9), "the votes add up");
+            Assert.That(region.BandVotes[1] + region.BandVotes[2], Is.LessThan(0), "the snare's bands vote for its half");
+            Assert.That(region.HalfBeatShifted, Is.EqualTo(region.Vote > 0));
+            var moved = Math.Abs(Math.IEEERemainder(region.FoldOffsetMs - segment.StartMs, 60_000.0 / 150.0));
+            Assert.That(moved, Is.EqualTo(region.HalfBeatShifted ? 200.0 : 0.0).Within(1e-6), "half a beat from the fold, when moved");
+            Assert.That(region.OffsetMs, Is.EqualTo(segment.StartMs));
+        });
+    }
 }

@@ -288,3 +288,8 @@ button.link { background: none; border: 0; padding: 0; margin: 0; color: var(--a
 .recent li button { margin: 0; }
 .recent .hint { margin: .3rem 0 0; }
 .recent .hint.warn { color: var(--warn); }
+
+/* what timing detection weighed */
+.internals .hint { margin: .2rem 0 .4rem; }
+.internals td, .internals th { font-variant-numeric: tabular-nums; }
+.internals td:nth-child(5) { white-space: nowrap; }

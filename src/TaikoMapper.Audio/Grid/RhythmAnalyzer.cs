@@ -50,7 +50,8 @@ public sealed class RhythmAnalyzer(
     private readonly TempoEstimator _tempo = tempo ?? new TempoEstimator();
     private readonly TimingAnalyzer _timing = timing ?? new TimingAnalyzer();
 
-    public RhythmAnalysis Analyze(MonoAudio audio, double? bpmOverride = null, double? offsetMsOverride = null)
+    /// <param name="trace">Records what timing detection weighed and decided, when given; the result is the same either way.</param>
+    public RhythmAnalysis Analyze(MonoAudio audio, double? bpmOverride = null, double? offsetMsOverride = null, TimingTrace? trace = null)
     {
         ArgumentNullException.ThrowIfNull(audio);
 
@@ -82,8 +83,8 @@ public sealed class RhythmAnalyzer(
         var segments = offsetMsOverride is { } off
             ? [new TimingSegment(off, bpm)]
             : bpmOverride is not null
-                ? _timing.Analyze(timingOnsets, bpm)
-                : _timing.AnalyzeMultiTempo(timingOnsets, bpm);
+                ? _timing.Analyze(timingOnsets, bpm, trace: trace)
+                : _timing.AnalyzeMultiTempo(timingOnsets, bpm, trace: trace);
 
         return new RhythmAnalysis(
             segments,

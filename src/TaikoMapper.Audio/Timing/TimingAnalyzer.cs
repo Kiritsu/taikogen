@@ -42,7 +42,8 @@ public sealed class TimingAnalyzer(
     private const double MergeFraction = 0.95; // see MergeExplainedRegions
 
     /// <summary>Tier 1: one tempo throughout — detect the offset and re-anchor it on drift.</summary>
-    public IReadOnlyList<TimingSegment> Analyze(OnsetEnvelope odf, double bpm, int beatsPerMeasure = 4)
+    /// <param name="trace">Records what was weighed and decided, when given; the result is the same either way.</param>
+    public IReadOnlyList<TimingSegment> Analyze(OnsetEnvelope odf, double bpm, int beatsPerMeasure = 4, TimingTrace? trace = null)
     {
         ArgumentNullException.ThrowIfNull(odf);
         if (bpm <= 0 || !double.IsFinite(bpm))
@@ -50,7 +51,7 @@ public sealed class TimingAnalyzer(
 
         var segments = new List<TimingSegment>();
         // A manual/asserted BPM is respected exactly (refine: false); drift is still re-anchored.
-        AnchorRegion(odf, 0, odf.Flux.Length, bpm, beatsPerMeasure, isFirst: true, refine: false, segments);
+        AnchorRegion(odf, 0, odf.Flux.Length, bpm, beatsPerMeasure, isFirst: true, refine: false, segments, trace);
         return segments;
     }
 
@@ -60,17 +61,18 @@ public sealed class TimingAnalyzer(
     /// (and taken as a whole number when close to one), then gets the Tier-1 offset — but no drift re-anchors,
     /// since refinement leaves none to correct. A single-tempo song yields one segment.
     /// </summary>
-    public IReadOnlyList<TimingSegment> AnalyzeMultiTempo(OnsetEnvelope odf, double bpmPrior, int beatsPerMeasure = 4)
+    /// <param name="trace">Records what was weighed and decided, when given; the result is the same either way.</param>
+    public IReadOnlyList<TimingSegment> AnalyzeMultiTempo(OnsetEnvelope odf, double bpmPrior, int beatsPerMeasure = 4, TimingTrace? trace = null)
     {
         ArgumentNullException.ThrowIfNull(odf);
         if (bpmPrior <= 0 || !double.IsFinite(bpmPrior))
             throw new ArgumentOutOfRangeException(nameof(bpmPrior));
 
         var segments = new List<TimingSegment>();
-        var regions = DetectTempoRegions(odf, bpmPrior);
+        var regions = DetectTempoRegions(odf, bpmPrior, trace);
         // Fully-automatic: refine each region's BPM from its phase drift so the grid doesn't slide.
         for (var k = 0; k < regions.Count; k++)
-            AnchorRegion(odf, regions[k].Start, regions[k].End, regions[k].Bpm, beatsPerMeasure, isFirst: k == 0, refine: true, segments);
+            AnchorRegion(odf, regions[k].Start, regions[k].End, regions[k].Bpm, beatsPerMeasure, isFirst: k == 0, refine: true, segments, trace);
         return segments;
     }
 
@@ -86,7 +88,7 @@ public sealed class TimingAnalyzer(
         return RefineBpmInRange(odf, 0, odf.Flux.Length, bpm);
     }
 
-    private double RefineBpmInRange(OnsetEnvelope odf, int start, int end, double bpm)
+    private double RefineBpmInRange(OnsetEnvelope odf, int start, int end, double bpm, RegionTrace? trace = null)
     {
         if (bpm <= 0 || !double.IsFinite(bpm))
             return bpm;
@@ -114,6 +116,7 @@ public sealed class TimingAnalyzer(
             tracked += WrapHalf(raw - tracked, halfBeatMs); // unwrap continuously — the true slope, no smoothing
             var t = odf.FrameToMs(c);
             sumX += t; sumY += tracked; sumXX += t * t; sumXY += t * tracked; n++;
+            trace?.SlopeWindows.Add(new SlopeWindowTrace(t, tracked));
         }
         if (n < 3)
             return bpm;
@@ -123,6 +126,8 @@ public sealed class TimingAnalyzer(
             return bpm;
 
         var slope = (n * sumXY - sumX * sumY) / denom; // ms of phase per ms of time (dimensionless)
+        if (trace is not null)
+            trace.Slope = slope;
         // phase slope s ⇒ true bpm = bpm × (1 − s); clamp the correction to ±5% to guard against noise.
         var corrected = bpm * (1.0 - Math.Clamp(slope, -0.05, 0.05));
         return double.IsFinite(corrected) && corrected > 0 ? corrected : bpm;
@@ -133,11 +138,20 @@ public sealed class TimingAnalyzer(
     /// a starting segment (the global offset for the first region; the first downbeat at/after the boundary
     /// otherwise), then drift re-anchors within the region.
     /// </summary>
-    private void AnchorRegion(OnsetEnvelope odf, int regionStart, int regionEnd, double bpm, int meter, bool isFirst, bool refine, List<TimingSegment> segments)
+    private void AnchorRegion(OnsetEnvelope odf, int regionStart, int regionEnd, double bpm, int meter, bool isFirst, bool refine, List<TimingSegment> segments, TimingTrace? trace)
     {
+        RegionTrace? region = null;
+        if (trace is not null)
+        {
+            region = new RegionTrace { StartMs = odf.FrameToMs(regionStart), EndMs = odf.FrameToMs(regionEnd), EstimatedBpm = bpm };
+            trace.Regions.Add(region);
+        }
+
         if (refine)
         {
-            bpm = RefineBpmInRange(odf, regionStart, regionEnd, bpm);
+            bpm = RefineBpmInRange(odf, regionStart, regionEnd, bpm, region);
+            if (region is not null && region.Slope is not null)
+                region.RefinedBpm = bpm;
             // Nine osu! songs in ten have a whole-number BPM, and the refinement lands within a few tenths of it:
             // taking the whole number made four times as many songs exact (500-set sample).
             var round = Math.Round(bpm);
@@ -152,7 +166,9 @@ public sealed class TimingAnalyzer(
 
         var regionOffset = BestPhaseMs(flux, regionStart, regionEnd, periodFrames, odf);
         // Decided once per region and added to every window estimate below too, so drift tracking keeps it.
-        var halfBeatShift = BeatPhaseShiftMs(odf, regionStart, regionEnd, regionOffset, beatMs);
+        if (region is not null)
+            region.FoldOffsetMs = regionOffset;
+        var halfBeatShift = BeatPhaseShiftMs(odf, regionStart, regionEnd, regionOffset, beatMs, region);
         if (halfBeatShift > 0)
             regionOffset += regionOffset >= halfBeatShift ? -halfBeatShift : halfBeatShift; // same phase, kept within the first beat
         var phase = Mod(regionOffset, beatMs);
@@ -162,12 +178,20 @@ public sealed class TimingAnalyzer(
             : phase + Math.Ceiling((regionStartMs - phase) / beatMs) * beatMs;
 
         segments.Add(new TimingSegment(segStart, bpm, meter));
+        if (region is not null)
+        {
+            region.Bpm = bpm;
+            region.HalfBeatShifted = halfBeatShift > 0;
+            region.OffsetMs = segStart;
+        }
         // A refined BPM leaves no drift to correct, and re-anchoring then only moved stretches onto wrong phases
         // (fewer beats on the map's grid in the 500-set sample); it stays for a BPM given by hand.
         if (regionEnd <= regionStart || refine)
             return;
 
         var driftTol = Math.Max(15.0, beatMs * driftFraction);
+        if (region is not null)
+            region.DriftToleranceMs = driftTol;
         var windowFrames = Math.Max(1, (int)(windowSeconds * frameRate));
         var stepFrames = Math.Max(1, (int)(stepSeconds * frameRate));
 
@@ -194,7 +218,9 @@ public sealed class TimingAnalyzer(
             tracked += Smoothing * (unwrapped - tracked);
             var drift = tracked - anchorPhase;
 
-            if (Math.Abs(drift) > driftTol && centerMs - lastAnchorMs >= minSegmentSeconds * 1000.0)
+            var reanchor = Math.Abs(drift) > driftTol && centerMs - lastAnchorMs >= minSegmentSeconds * 1000.0;
+            region?.DriftWindows.Add(new DriftWindowTrace(centerMs, raw, drift, reanchor));
+            if (reanchor)
             {
                 var beatHere = curOffset + Math.Round((centerMs - curOffset) / beatMs) * beatMs;
                 var newOffset = beatHere + drift;
@@ -207,14 +233,17 @@ public sealed class TimingAnalyzer(
     }
 
     /// <summary>Splits the song into tempo regions [startFrame, endFrame, bpm] by windowed tempo + change-point.</summary>
-    private IReadOnlyList<(int Start, int End, double Bpm)> DetectTempoRegions(OnsetEnvelope odf, double bpmPrior)
+    private IReadOnlyList<(int Start, int End, double Bpm)> DetectTempoRegions(OnsetEnvelope odf, double bpmPrior, TimingTrace? trace)
     {
         var m = odf.Flux.Length;
         var frameRate = odf.FrameRate;
         var win = Math.Max(1, (int)(TempoWindowSeconds * frameRate));
         var step = Math.Max(1, (int)(TempoStepSeconds * frameRate));
         if (m < win * 2)
+        {
+            trace?.RegionsFound.Add(new TempoRegionTrace(odf.FrameToMs(0), odf.FrameToMs(m), bpmPrior));
             return [(0, m, bpmPrior)];
+        }
 
         // Windowed tempo, median-filtered, then octave-normalised SEQUENTIALLY (each toward the previous)
         // so an octave flip in one window does not register as a tempo change — only genuine within-octave
@@ -238,6 +267,9 @@ public sealed class TimingAnalyzer(
         var nb = new double[sm.Length];
         for (var i = 0; i < sm.Length; i++)
             nb[i] = SnapToPriorMetrically(sm[i], bpmPrior);
+        if (trace is not null)
+            for (var i = 0; i < nb.Length; i++)
+                trace.TempoWindows.Add(new TempoWindowTrace(odf.FrameToMs(centers[i]), raw[i], sm[i], nb[i]));
 
         // A region's tempo is the MEDIAN of its windows: a mean is dragged off by the odd window that strayed
         // without becoming a confirmed change, and even a fraction of a BPM off makes the grid drift.
@@ -256,6 +288,7 @@ public sealed class TimingAnalyzer(
             region.Add(nb[i]);
         }
         regions.Add((regionStartIdx == 0 ? 0 : centers[regionStartIdx], m, Median(region)));
+        trace?.RegionsFound.AddRange(regions.Select(r => new TempoRegionTrace(odf.FrameToMs(r.Start), odf.FrameToMs(r.End), r.Bpm)));
         return MergeExplainedRegions(odf, regions);
     }
 
@@ -356,16 +389,30 @@ public sealed class TimingAnalyzer(
     /// (about as good with a start vote's weight halved or raised by half, or with 8 or 32 section starts). Without
     /// band energies it never shifts.
     /// </summary>
-    private static double BeatPhaseShiftMs(OnsetEnvelope odf, int start, int end, double offsetMs, double beatMs)
+    private static double BeatPhaseShiftMs(OnsetEnvelope odf, int start, int end, double offsetMs, double beatMs, RegionTrace? trace = null)
     {
         if (odf.BandCount < 2)
             return 0.0;
         var other = offsetMs + beatMs / 2.0;
         var vote = 0.0;
+        var bands = new List<double>();
         for (var band = 1; band <= Math.Min(4, odf.BandCount - 1); band++)
-            vote += Math.Log((BandAttacks(odf, start, end, other, beatMs, band) + Tiny) / (BandAttacks(odf, start, end, offsetMs, beatMs, band) + Tiny));
-        vote += FirstOnsetWeight * FirstOnsetVote(odf, start, end, offsetMs, beatMs);
-        vote += SectionStartVote(odf, start, end, offsetMs, beatMs);
+        {
+            var bandVote = Math.Log((BandAttacks(odf, start, end, other, beatMs, band) + Tiny) / (BandAttacks(odf, start, end, offsetMs, beatMs, band) + Tiny));
+            vote += bandVote;
+            bands.Add(bandVote);
+        }
+        var first = FirstOnsetWeight * FirstOnsetVote(odf, start, end, offsetMs, beatMs);
+        vote += first;
+        var sections = SectionStartVote(odf, start, end, offsetMs, beatMs);
+        vote += sections;
+        if (trace is not null)
+        {
+            trace.BandVotes = bands;
+            trace.FirstOnsetVote = first;
+            trace.SectionStartVote = sections;
+            trace.Vote = vote;
+        }
         return vote > 0 ? beatMs / 2.0 : 0.0;
     }
 

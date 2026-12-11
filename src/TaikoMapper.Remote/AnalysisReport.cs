@@ -12,6 +12,7 @@ namespace TaikoMapper.Remote;
 /// <param name="Maps">The beatmaps sent with the song to compare with, in their order; null when none were.</param>
 /// <param name="Peaks">How the onsets were picked from <paramref name="Strength"/> (older agents: null).</param>
 /// <param name="Waveform">The song's waveform, as decoded on the PC (older agents: null).</param>
+/// <param name="Internals">What timing detection weighed and decided (older agents: null).</param>
 public sealed record AnalysisReport(
     double DurationMs,
     AnalysisTiming Timing,
@@ -20,7 +21,61 @@ public sealed record AnalysisReport(
     IReadOnlyList<AnalysisOnset> Onsets,
     IReadOnlyList<AnalysisMap>? Maps = null,
     AnalysisPeaks? Peaks = null,
-    AnalysisWaveform? Waveform = null);
+    AnalysisWaveform? Waveform = null,
+    AnalysisInternals? Internals = null);
+
+/// <summary>
+/// What timing detection weighed and decided (TimingAnalyzer's trace): the tempo it found window by window, the
+/// regions that split the song into before and after merging those another explains, and how each region was timed.
+/// </summary>
+/// <param name="TempoWindows">8 s windows every 4 s; none with a BPM given by hand.</param>
+/// <param name="RegionsFound">The regions before merging.</param>
+public sealed record AnalysisInternals(
+    IReadOnlyList<AnalysisTempoWindow> TempoWindows,
+    IReadOnlyList<AnalysisRegion> RegionsFound,
+    IReadOnlyList<AnalysisRegionTiming> Regions);
+
+/// <param name="RawBpm">The window's own estimate.</param>
+/// <param name="SmoothedBpm">After a median of three windows.</param>
+/// <param name="SnappedBpm">After snapping a simple ratio of the song's tempo back to it: what splits regions.</param>
+public sealed record AnalysisTempoWindow(double CenterMs, double RawBpm, double SmoothedBpm, double SnappedBpm);
+
+public sealed record AnalysisRegion(double StartMs, double EndMs, double Bpm);
+
+/// <summary>How one tempo region was timed.</summary>
+/// <param name="EstimatedBpm">Its tempo as found (its windows' median, or the BPM given).</param>
+/// <param name="RefinedBpm">From its phase slope; null when not refined.</param>
+/// <param name="Bpm">The tempo used (the refined one taken as a whole number when within 0.3).</param>
+/// <param name="FoldOffsetMs">Where folding the region into one beat put the beat, before the half-beat vote.</param>
+/// <param name="BandVotes">Bands 1–4's votes for the other half of the beat (positive) or this one (negative).</param>
+/// <param name="FirstOnsetVote">The first strong onset's vote, weighted.</param>
+/// <param name="SectionStartVote">The biggest rises in loudness' vote.</param>
+/// <param name="HalfBeatShifted">The votes came out positive: the beat was moved half a beat from the fold.</param>
+/// <param name="OffsetMs">Where its first segment starts.</param>
+/// <param name="Slope">The beat phase of each window refining the tempo: its slope is the correction.</param>
+/// <param name="DriftToleranceMs">With a BPM given by hand: the drift that re-anchors; null otherwise.</param>
+/// <param name="Drift">With a BPM given by hand: the phase tracked window by window, and where it re-anchored.</param>
+public sealed record AnalysisRegionTiming(
+    double StartMs,
+    double EndMs,
+    double EstimatedBpm,
+    double? RefinedBpm,
+    double Bpm,
+    double FoldOffsetMs,
+    IReadOnlyList<double> BandVotes,
+    double FirstOnsetVote,
+    double SectionStartVote,
+    bool HalfBeatShifted,
+    double OffsetMs,
+    IReadOnlyList<AnalysisPhasePoint> Slope,
+    double? DriftToleranceMs,
+    IReadOnlyList<AnalysisDriftPoint> Drift);
+
+public sealed record AnalysisPhasePoint(double TimeMs, double PhaseMs);
+
+/// <param name="DriftMs">The tracked phase against the last anchor's.</param>
+/// <param name="Reanchored">A new segment starts here.</param>
+public sealed record AnalysisDriftPoint(double TimeMs, double DriftMs, bool Reanchored);
 
 /// <summary>
 /// The song's waveform, as the PC decoded it: the lowest and highest sample of each frame (frame i covers

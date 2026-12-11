@@ -80,6 +80,7 @@
         </label>
         <label class="check" title="Keep the playhead in view (F)"><input type="checkbox" id="follow" checked /> Follow</label>
         <label class="check" id="wave-toggle" title="The song's waveform, as your PC decoded it, above the spectrum" hidden><input type="checkbox" id="show-wave" checked /> Waveform</label>
+        <label class="check" id="internals-toggle" title="What timing detection weighed: the tempo window by window, the regions, the beat's phase and the half-beat vote" hidden><input type="checkbox" id="show-internals" /> Internals</label>
         <button type="button" id="loop" class="icon secondary" aria-pressed="false" aria-label="Loop" title="Loop the stretch picked on the bar numbers, or what's on screen (L)">⟲</button>
         <button type="button" id="zoom-out" class="icon secondary" aria-label="Zoom out" title="Zoom out (−)">−</button>
         <button type="button" id="zoom-in" class="icon secondary" aria-label="Zoom in" title="Zoom in (+)">+</button>
@@ -136,6 +137,7 @@
 
     <div class="facts" id="facts"></div>
     <div class="sections" id="sections" hidden></div>
+    <div class="sections internals" id="internals" hidden></div>
     <audio id="player" preload="auto"></audio>
 </section>
 

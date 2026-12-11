@@ -34,12 +34,13 @@ public static class SongAnalyzer
         ArgumentNullException.ThrowIfNull(request);
         // As generation does (StyleGenerator): the same analysers, so the page shows what the model is given.
         var analysis = new RhythmAnalyzer().Analyze(audio, request.Bpm, request.OffsetMs);
-        var grid = new GridAnalyzer().Build(analysis);
+        var picker = new OnsetPeakPicker();
+        var grid = new GridAnalyzer(picker: picker).Build(analysis);
         var spectrum = new SpectralFluxAnalyzer(SpectrumFrameSize, SpectrumHopSize, SpectrumBands).Analyze(audio);
-        return Report(audio, analysis, grid, spectrum);
+        return Report(audio, analysis, grid, spectrum, picker);
     }
 
-    private static AnalysisReport Report(MonoAudio audio, RhythmAnalysis analysis, RhythmGrid grid, OnsetEnvelope spectrum)
+    private static AnalysisReport Report(MonoAudio audio, RhythmAnalysis analysis, RhythmGrid grid, OnsetEnvelope spectrum, OnsetPeakPicker picker)
     {
         var envelope = analysis.Onsets;
         var loud = Math.Max(Percentile(envelope.Flux, LoudPercentile), 1e-9);
@@ -68,7 +69,12 @@ public static class SongAnalyzer
                 o.OnTick))
             .ToList();
 
-        return new AnalysisReport(Round(audio.DurationSeconds * 1000.0, 1), timing, strength, Spectrum(spectrum), onsets);
+        // GridAnalyzer picks at the main tempo, against these bars.
+        var peaks = new AnalysisPeaks(
+            Convert.ToBase64String(Scale(picker.Thresholds(envelope), 0.0, loud)),
+            Round(picker.MinSeparationMs(analysis.PrimarySegment.Bpm), 2));
+
+        return new AnalysisReport(Round(audio.DurationSeconds * 1000.0, 1), timing, strength, Spectrum(spectrum), onsets, Peaks: peaks);
     }
 
     /// <summary>Each band on a log scale, from its own quiet (5th percentile) to its own loud (99.5th), one byte a value.</summary>

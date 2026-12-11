@@ -384,6 +384,8 @@
             duration: Math.max(raw.durationMs, 1000),
             segments: timingOf(raw.timing.segments.map((s) => ({ start: s.startMs, bpm: s.bpm, meter: s.beatsPerMeasure }))),
             strength: { rate: raw.strength.frameRate, first: raw.strength.firstMs, values: bytes(raw.strength.values) },
+            // the bar each frame's peak had to clear to be an onset, on the strength's scale (older agents: none)
+            peaks: raw.peaks ? { threshold: bytes(raw.peaks.threshold), separation: raw.peaks.separationMs } : null,
             spectrum: { rate: raw.spectrum.frameRate, first: raw.spectrum.firstMs, bands: raw.spectrum.bands, values: bytes(raw.spectrum.values) },
             onsets,                                                     // sorted by where they're drawn (snapAll)
             byTime: [...onsets].sort((a, b) => a.time - b.time),       // sorted by when they were heard
@@ -1082,7 +1084,8 @@
         const onTick = analysed.filter((o) => o.onTick);
         const meanResidual = onTick.length ? onTick.reduce((sum, o) => sum + Math.abs(o.residual), 0) / onTick.length : 0;
         facts.append(fact('Onsets', `${analysed.length}`,
-            `${analysed.length ? Math.round(onTick.length / analysed.length * 100) : 0}% on the grid, ${meanResidual.toFixed(1)} ms from their tick on average`));
+            `${analysed.length ? Math.round(onTick.length / analysed.length * 100) : 0}% on the grid, ${meanResidual.toFixed(1)} ms from their tick on average`
+            + (report.peaks ? `; peaks over the orange bar, at least ${+report.peaks.separation.toFixed(1)} ms apart` : '')));
 
         const snaps = fact('Where they snapped', null, null);
         const table = document.createElement('div');
@@ -1173,6 +1176,7 @@
     let colors = {};
     let overviewImage = null; // the whole song's heat strip, redrawn on resize
     let hover = null;         // the time under the pointer, or null
+    let hoverLane = null;     // the lane under it
     let drawQueued = false;
 
     function readColors() {
@@ -1369,7 +1373,7 @@
         g.font = '11px system-ui, sans-serif';
         const names = [
             ['spectrum (low → high)', lanes.spectrum],
-            ['onset strength', lanes.strength],
+            [report.peaks ? 'onset strength — an onset is a peak over the orange bar' : 'onset strength', lanes.strength],
             ['onsets, on their tick', lanes.onsets],
             ...(lanes.map ? [[`map: ${currentMap().label} — its notes, and its own beats in orange`, lanes.map]] : []),
             ['timing: onsets against the quarter beats (late ↑ early ↓)', lanes.timing],
@@ -1538,6 +1542,39 @@
         g.globalAlpha = 0.95;
         g.strokeStyle = colors.curve;
         g.lineWidth = 1.2;
+        g.stroke();
+        g.globalAlpha = 1;
+        drawThreshold(g, w, pps, y, frameMs);
+    }
+
+    // The bar a peak must clear to be an onset (the local mean times a factor, as the PC picks them), in orange over
+    // the strength: a peak under it wasn't taken. Zoomed out, each column shows the bar where its highest frame is.
+    function drawThreshold(g, w, pps, y, frameMs) {
+        const s = report.strength;
+        const bar = report.peaks?.threshold;
+        if (!bar)
+            return;
+        g.beginPath();
+        if (frameMs * pps >= 1.5) {
+            const f0 = Math.max(0, Math.floor((view.start - s.first) / frameMs) - 1);
+            const f1 = Math.min(bar.length - 1, Math.ceil((view.start + view.span - s.first) / frameMs) + 1);
+            for (let f = f0; f <= f1; f++) {
+                const px = (s.first + f * frameMs - view.start) * pps;
+                if (f === f0) g.moveTo(px, y(bar[f])); else g.lineTo(px, y(bar[f]));
+            }
+        } else {
+            for (let c = 0; c <= w; c++) {
+                const f0 = Math.max(0, Math.floor((view.start + c / pps - s.first) / frameMs));
+                const f1 = Math.min(bar.length - 1, Math.floor((view.start + (c + 1) / pps - s.first) / frameMs));
+                let top = f0;
+                for (let f = f0; f <= f1; f++)
+                    if (s.values[f] > s.values[top]) top = f;
+                if (c === 0) g.moveTo(c, y(bar[top] ?? 0)); else g.lineTo(c, y(bar[top] ?? 0));
+            }
+        }
+        g.globalAlpha = 0.9;
+        g.strokeStyle = colors.warn;
+        g.lineWidth = 1;
         g.stroke();
         g.globalAlpha = 1;
     }
@@ -1782,6 +1819,14 @@
                     ? `onset on ${divisorName[onset.divisor]}, strength ${Math.round(onset.strength * 100)}%, heard ${late}`
                     : `onset off the grid (heard ${late} for its nearest ${divisorName[onset.divisor]} tick), strength ${Math.round(onset.strength * 100)}%`);
             }
+            if (hoverLane === 'strength') {
+                const s = report.strength;
+                const f = Math.round((ms - s.first) / (1000 / s.rate));
+                if (f >= 0 && f < s.values.length) {
+                    const level = (v) => `${Math.round((v / 255) * 100)}%`;
+                    parts.push(`strength ${level(s.values[f])}${report.peaks ? `, the bar ${level(report.peaks.threshold[f])}` : ''}`);
+                }
+            }
             const note = nearestMapNote(ms, 8 * view.span / Math.max(1, timeline.clientWidth));
             if (note) {
                 const heard = nearestOnset(note.time, matchMs);
@@ -1872,6 +1917,8 @@
         }
         timeline.style.cursor = !drag && onRuler(event) ? 'col-resize' : '';
         hover = timeAt(event, timeline);
+        const y = event.clientY - timeline.getBoundingClientRect().top;
+        hoverLane = Object.keys(lanes).find((name) => y >= lanes[name][0] && y <= lanes[name][1]) ?? null;
         requestDraw();
     });
     timeline.addEventListener('pointerup', (event) => {
@@ -1884,7 +1931,7 @@
         drag = null;
         timeline.classList.remove('dragging');
     });
-    timeline.addEventListener('pointerleave', () => { hover = null; requestDraw(); });
+    timeline.addEventListener('pointerleave', () => { hover = null; hoverLane = null; requestDraw(); });
 
     let overviewDrag = null;
     function overviewTime(event) {

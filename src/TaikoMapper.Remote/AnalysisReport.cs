@@ -10,13 +10,23 @@ namespace TaikoMapper.Remote;
 /// <param name="Spectrum">How loud each frequency band is at each moment, from the lowest band up.</param>
 /// <param name="Onsets">The peaks picked from <paramref name="Strength"/>, each snapped to the beat grid.</param>
 /// <param name="Maps">The beatmaps sent with the song to compare with, in their order; null when none were.</param>
+/// <param name="Peaks">How the onsets were picked from <paramref name="Strength"/> (older agents: null).</param>
 public sealed record AnalysisReport(
     double DurationMs,
     AnalysisTiming Timing,
     AnalysisSignal Strength,
     AnalysisSpectrum Spectrum,
     IReadOnlyList<AnalysisOnset> Onsets,
-    IReadOnlyList<AnalysisMap>? Maps = null);
+    IReadOnlyList<AnalysisMap>? Maps = null,
+    AnalysisPeaks? Peaks = null);
+
+/// <summary>
+/// How the onsets were picked from the onset strength: a frame is an onset when it's a peak above the bar its
+/// neighbourhood sets (its local mean times a factor), and no closer to the last one than a separation.
+/// </summary>
+/// <param name="Threshold">The bar at each frame of <see cref="AnalysisReport.Strength"/>, on its scale (base64).</param>
+/// <param name="SeparationMs">The closest two onsets were kept (the stronger wins), at the song's main tempo.</param>
+public sealed record AnalysisPeaks(string Threshold, double SeparationMs);
 
 /// <summary>The song's timing.</summary>
 /// <param name="Segments">One per tempo region, in order (osu!'s uninherited timing points).</param>

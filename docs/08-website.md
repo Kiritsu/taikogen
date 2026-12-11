@@ -84,7 +84,9 @@ The page plays the song from the browser (it never downloads it back) and draws 
 
 - **an overview** of the whole song, where it is busy (the onset strength, smoothed), with the part shown below;
 - **the spectrum**, 16 bands from the lowest up, each on its own scale, so a kick, a snare and a hi-hat read apart;
-- **the onset strength** (spectral flux), the curve the onsets are picked from;
+- **the onset strength** (spectral flux), the curve the onsets are picked from, with the bar a peak must clear to be
+  one in orange (`OnsetPeakPicker.Thresholds`: the mean of 12 frames each side, times 1.5 — the report's `peaks`, with
+  the closest two onsets are kept, about a 1/32 at the main tempo); pointing at it gives both;
 - **the onsets**, each where it snapped to the grid and coloured by its divisor, in the osu! editor's colours (1/1, 1/2,
   1/4, 1/8, 1/16; 1/3, 1/6, 1/12), sized by strength, with a line back to where it was heard when that's off its tick;
 - **the beat grid** behind them: bars (numbered), then beats, then finer divisors as you zoom in, and each timing
@@ -209,5 +211,6 @@ for an older agent and checked for timing set by hand; the maps sent with a song
 many, empty or too large ones, or maps for an agent that can't read them, are refused. [`TaikoMapper.Agent.Tests`](../tests/TaikoMapper.Agent.Tests)
 checks the model cache (downloaded once, replaced when retrained, refused when the download doesn't match its version),
 that kept mapsets never overwrite each other, and the analysis report (a kick track's tempo and onsets, its signals'
-sizes, timing set by hand, and the names the page reads), and the maps read with it (a taiko map's timing, notes,
+sizes, timing set by hand, how the onsets were picked — every one a peak over its bar — and the names the page
+reads), and the maps read with it (a taiko map's timing, notes,
 rolls and star rating; a map for another mode or a file that isn't one says why, in its place).

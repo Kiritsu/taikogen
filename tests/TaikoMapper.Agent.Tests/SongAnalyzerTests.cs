@@ -53,6 +53,25 @@ public class SongAnalyzerTests
     }
 
     [Test]
+    public void The_report_says_how_the_onsets_were_picked()
+    {
+        var report = SongAnalyzer.Analyze(Kicks(120, 250, 16), new AnalysisRequest());
+
+        var strength = Convert.FromBase64String(report.Strength.Values);
+        var threshold = Convert.FromBase64String(report.Peaks!.Threshold);
+        var frameMs = 1000.0 / report.Strength.FrameRate;
+        int Frame(double ms) => (int)Math.Round((ms - report.Strength.FirstMs) / frameMs);
+        Assert.Multiple(() =>
+        {
+            Assert.That(threshold, Has.Length.EqualTo(strength.Length), "a bar for each frame of the strength");
+            Assert.That(report.Peaks.SeparationMs, Is.InRange(7.0, 30.0));
+            Assert.That(report.Onsets.Count(o => strength[Frame(o.TimeMs)] + 1 >= threshold[Frame(o.TimeMs)]),
+                Is.EqualTo(report.Onsets.Count), "every onset is a peak over its bar (to a byte's rounding)");
+            Assert.That(report.Onsets.All(o => threshold[Frame(o.TimeMs)] > 0), Is.True, "a bar wherever there's an onset");
+        });
+    }
+
+    [Test]
     public void Timing_set_by_hand_is_used()
     {
         var report = SongAnalyzer.Analyze(Kicks(120, 250, 8), new AnalysisRequest(Bpm: 100, OffsetMs: 40));
@@ -83,6 +102,7 @@ public class SongAnalyzerTests
             Assert.That(Names(root.GetProperty("strength")), Is.SupersetOf(new[] { "frameRate", "firstMs", "values" }));
             Assert.That(Names(root.GetProperty("spectrum")), Is.SupersetOf(new[] { "frameRate", "firstMs", "bands", "values" }));
             Assert.That(Names(root.GetProperty("onsets")[0]), Is.SupersetOf(new[] { "timeMs", "strength", "snappedMs", "divisor", "residualMs", "onTick" }));
+            Assert.That(Names(root.GetProperty("peaks")), Is.SupersetOf(new[] { "threshold", "separationMs" }));
         });
     }
 }

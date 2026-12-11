@@ -42,12 +42,27 @@ public sealed class OnsetPeakPicker
     /// Peak-picks with a <b>tempo-aware</b> minimum separation: at <paramref name="bpm"/> the floor drops
     /// to roughly a 1/32 interval (clamped), so fast 1/16 drum bursts survive instead of being merged.
     /// </summary>
-    public IReadOnlyList<Onset> Pick(OnsetEnvelope envelope, double bpm)
+    public IReadOnlyList<Onset> Pick(OnsetEnvelope envelope, double bpm) => PickCore(envelope, MinSeparationMs(bpm));
+
+    /// <summary>
+    /// The closest two onsets <see cref="Pick(OnsetEnvelope, double)"/> keeps at <paramref name="bpm"/>: about a 1/32
+    /// interval, clamped to 7 ms…the flat floor (the flat floor alone without a tempo).
+    /// </summary>
+    public double MinSeparationMs(double bpm) =>
+        bpm <= 0 || !double.IsFinite(bpm) ? _minSeparationMs : Math.Clamp(60_000.0 / bpm / 32.0, 7.0, _minSeparationMs);
+
+    /// <summary>
+    /// The bar a peak must clear at each frame of <paramref name="envelope"/>: the envelope's local mean times the
+    /// threshold factor, exactly what picking compares each local maximum with. For showing how onsets were picked.
+    /// </summary>
+    public double[] Thresholds(OnsetEnvelope envelope)
     {
-        if (bpm <= 0 || !double.IsFinite(bpm))
-            return Pick(envelope);
-        var beatMs = 60_000.0 / bpm;
-        return PickCore(envelope, Math.Clamp(beatMs / 32.0, 7.0, _minSeparationMs));
+        ArgumentNullException.ThrowIfNull(envelope);
+        var flux = envelope.Flux;
+        var thresholds = new double[flux.Length];
+        for (var n = 0; n < flux.Length; n++)
+            thresholds[n] = LocalMean(flux, n, flux.Length) * _thresholdFactor;
+        return thresholds;
     }
 
     private IReadOnlyList<Onset> PickCore(OnsetEnvelope envelope, double minSeparationMs)

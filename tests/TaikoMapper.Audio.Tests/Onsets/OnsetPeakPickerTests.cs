@@ -51,6 +51,37 @@ public class OnsetPeakPickerTests
     }
 
     [Test]
+    public void The_thresholds_are_the_bar_every_picked_onset_cleared()
+    {
+        var audio = new MonoAudio(Synth.ClickTrack(120, offsetMs: 250, durationSeconds: 8.0, SampleRate), SampleRate);
+        var odf = new SpectralFluxAnalyzer().Analyze(audio);
+        var picker = new OnsetPeakPicker();
+
+        var thresholds = picker.Thresholds(odf);
+        var onsets = picker.Pick(odf, bpm: 120);
+        var max = odf.Flux.Max();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(thresholds, Has.Length.EqualTo(odf.Flux.Length));
+            var mean = Enumerable.Range(0, 25).Select(k => odf.Flux[k]).Average();
+            Assert.That(thresholds[12], Is.EqualTo(mean * 1.5).Within(1e-12), "the mean of 12 frames each side, times 1.5");
+            foreach (var o in onsets)
+            {
+                var frame = Enumerable.Range(0, odf.Flux.Length).MinBy(f => Math.Abs(odf.FrameToMs(f) - o.TimeMs));
+                Assert.That(o.Strength * max, Is.GreaterThanOrEqualTo(thresholds[frame]), $"onset at {o.TimeMs:F1} ms");
+            }
+        });
+    }
+
+    [TestCase(120.0, 15.625)]
+    [TestCase(40.0, 30.0)]
+    [TestCase(400.0, 7.0)]
+    [TestCase(0.0, 30.0)]
+    public void The_minimum_separation_is_a_32nd_clamped(double bpm, double expectedMs) =>
+        Assert.That(new OnsetPeakPicker().MinSeparationMs(bpm), Is.EqualTo(expectedMs).Within(1e-9));
+
+    [Test]
     public void Returns_nothing_for_silence()
     {
         var silence = new MonoAudio(new float[SampleRate * 2], SampleRate);

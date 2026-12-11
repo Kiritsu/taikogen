@@ -235,6 +235,8 @@
     });
 
     function updateAnalyse() {
+        for (const button of document.querySelectorAll('#recent-list button:not(.secondary)'))
+            button.disabled = busy;
         $('analyse').disabled = !song || busy || !canAnalyse();
         $('analyse').textContent = report ? 'Analyse again' : 'Analyse';
         $('trial-analyse').disabled = !song || busy || !canAnalyse() || (report !== null && !oneTempo());
@@ -273,7 +275,7 @@
         setStage(sent.length ? `Sending the song and ${sent.length} map${sent.length === 1 ? '' : 's'} to your PC…` : 'Sending the song to your PC…');
         try {
             const started = await upload('/api/analyses', form);
-            pending = { id: started.jobId, request, mapNames: sent.map((m) => m.name) };
+            pending = { id: started.jobId, request, mapNames: sent.map((m) => m.name), song, maps, mapsFrom };
             setStage('Waiting for your PC…');
             // A fast PC may have answered before the upload did.
             const missed = early.filter((m) => m.id === pending.id);
@@ -304,12 +306,14 @@
 
     async function finished(seconds) {
         const { id, request, mapNames } = pending;
+        const kept = pending;
         try {
             const result = await api(`/api/analyses/${id}/result`);
             if (!pending || pending.id !== id)
                 return;
             load(result, request, mapNames);
             setStage(seconds === undefined ? 'Analysed on your PC.' : `Analysed in ${seconds.toFixed(1)} s on your PC.`, 'ok');
+            remember(kept, result);
         } catch (error) {
             showError(error.message);
             setStage('');
@@ -822,6 +826,118 @@
         }
         location.href = `/?${query}`;
     });
+
+    // ---- analysed lately -----------------------------------------------------------------------------------------
+
+    // The last five analyses are kept in this browser (recent.js), to open again after a reload without the PC.
+    const recentId = (file) => `${file.name}|${file.size}`;
+
+    async function remember(kept, raw) {
+        if (typeof window.taikoRecent === 'undefined' || !kept.song)
+            return;
+        const line = {
+            id: recentId(kept.song),
+            at: Date.now(),
+            name: kept.song.name,
+            bpm: raw.timing.segments[0]?.bpm ?? null,
+            sections: raw.timing.segments.length,
+            maps: (raw.maps || []).length,
+            durationMs: raw.durationMs,
+        };
+        try {
+            await window.taikoRecent.put(line, {
+                song: kept.song,
+                request: kept.request,
+                raw,
+                mapNames: kept.mapNames,
+                maps: kept.maps,
+                mapsFrom: kept.mapsFrom,
+            });
+            $('recent-note').classList.remove('warn');
+        } catch {
+            $('recent-note').textContent = 'This browser wouldn\'t keep the last analysis (its storage is full or limited): it can\'t be opened again after a reload.';
+            $('recent-note').classList.add('warn');
+        }
+        renderRecent();
+    }
+
+    function ago(at) {
+        const minutes = Math.round((Date.now() - at) / 60000);
+        if (minutes < 1) return 'just now';
+        if (minutes < 60) return `${minutes} min ago`;
+        if (minutes < 60 * 24) return `${Math.round(minutes / 60)} h ago`;
+        return new Date(at).toLocaleDateString();
+    }
+
+    async function renderRecent() {
+        const box = $('recent');
+        let lines = [];
+        try {
+            lines = typeof window.taikoRecent === 'undefined' ? [] : await window.taikoRecent.list();
+        } catch {
+            lines = []; // no IndexedDB here (private browsing in some browsers): nothing kept
+        }
+        const list = $('recent-list');
+        list.replaceChildren();
+        box.hidden = !lines.length;
+        for (const line of lines) {
+            const li = document.createElement('li');
+            const label = document.createElement('span');
+            const bpm = line.bpm === null ? '' : ` · ${bpmText(line.bpm)} BPM${line.sections > 1 ? ` (+${line.sections - 1} more)` : ''}`;
+            const length = line.durationMs ? ` · ${clockText(line.durationMs).replace(/\.\d+$/, '')}` : '';
+            label.textContent = `${line.name}${bpm}${length}${line.maps ? ` · ${line.maps} map${line.maps === 1 ? '' : 's'}` : ''} · ${ago(line.at)}`;
+            const openIt = document.createElement('button');
+            openIt.type = 'button';
+            openIt.className = 'small';
+            openIt.textContent = 'Open';
+            openIt.disabled = busy;
+            openIt.addEventListener('click', () => openRecent(line));
+            const forget = document.createElement('button');
+            forget.type = 'button';
+            forget.className = 'small secondary';
+            forget.textContent = 'Forget';
+            forget.addEventListener('click', async () => {
+                try {
+                    await window.taikoRecent.forget(line.id);
+                } catch {
+                    // already gone
+                }
+                renderRecent();
+            });
+            li.append(label, openIt, forget);
+            list.append(li);
+        }
+    }
+
+    async function openRecent(line) {
+        if (busy)
+            return;
+        showError('');
+        let entry = null;
+        try {
+            entry = await window.taikoRecent.get(line.id);
+        } catch {
+            entry = null;
+        }
+        if (!entry?.song || !entry.raw)
+            return showError('That analysis is no longer kept in this browser.');
+        waiting = false;
+        setSong(entry.song);
+        maps = entry.maps || [];
+        mapsFrom = entry.mapsFrom ?? null;
+        renderMaps();
+        const request = entry.request || {};
+        if (request.bpm !== undefined)
+            $('bpm').value = bpmText(request.bpm);
+        if (request.offsetMs !== undefined)
+            $('offset').value = `${+request.offsetMs.toFixed(2)}`;
+        if (request.bpm !== undefined || request.offsetMs !== undefined)
+            $('timing').open = true;
+        load(entry.raw, request, entry.mapNames || []);
+        setStage(`Opened from this browser: analysed ${ago(line.at)}. Analyse again to have your PC look at it anew.`, 'ok');
+    }
+
+    renderRecent();
 
     // ---- a map to compare with -----------------------------------------------------------------------------------
 

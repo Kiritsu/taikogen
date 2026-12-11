@@ -152,6 +152,12 @@ fetches its `.osz` and hands it over the same way as a song the other way (`hand
 the mapset generated, its song analysed and its difficulties drawn over what the mapper heard. A song chosen before the
 PC is connected is analysed once it is.
 
+**Analysed lately.** The last five analyses are kept in the browser's own IndexedDB (`wwwroot/js/recent.js`, a
+database of its own, `taiko-recent`: a line each to list, and the song, the maps sent with it, the timing asked for and
+the report apart), so a reload or another visit opens one again — **Open** — without the PC, and **Analyse again**
+sends it anew. A new analysis of the same song (its name and size) takes the old one's place; **Forget** drops one.
+Nothing of it leaves the browser; one the browser won't keep (its storage full or limited) says so.
+
 ## 8.4 The agent your friends run
 
 The site hands out the agent (**Download the agent** on the page) as one self-contained Windows file, published with

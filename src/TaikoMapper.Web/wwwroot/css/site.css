@@ -278,3 +278,13 @@ button.link { background: none; border: 0; padding: 0; margin: 0; color: var(--a
 .mapbox li { margin: .2rem 0; }
 .mapbox li.info { color: var(--muted); }
 .mapbox li.warn { color: var(--warn); }
+
+/* analyses kept in this browser */
+.recent { margin: .6rem 0 .4rem; }
+.recent h3 { margin: 0 0 .3rem; font-size: .85rem; color: var(--muted); font-weight: 500; }
+.recent ul { list-style: none; margin: 0; padding: 0; }
+.recent li { display: flex; align-items: center; gap: .5rem; padding: .2rem 0; border-top: 1px solid var(--border); font-size: .9rem; }
+.recent li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent li button { margin: 0; }
+.recent .hint { margin: .3rem 0 0; }
+.recent .hint.warn { color: var(--warn); }

@@ -22,6 +22,11 @@
     </label>
     <p id="handoff-note" class="hint" hidden></p>
     <p id="maps-line" class="hint maps-line" hidden></p>
+    <div id="recent" class="recent" hidden>
+        <h3>Analysed lately in this browser</h3>
+        <ul id="recent-list"></ul>
+        <p id="recent-note" class="hint">Kept in this browser only, the last five (the song, its maps and the report), to open again without sending the song to your PC.</p>
+    </div>
     <label class="add-maps hint">Compare with a map: <input type="file" id="add-maps" accept=".osu,.osz" multiple /></label>
 
     <details id="timing">
@@ -138,5 +143,6 @@
     <script src="https://cdn.jsdelivr.net/npm/@@microsoft/signalr@10.0.11/dist/browser/signalr.min.js" crossorigin="anonymous"></script>
     <script src="~/js/handoff.js" asp-append-version="true"></script>
     <script src="~/js/osz.js" asp-append-version="true"></script>
+    <script src="~/js/recent.js" asp-append-version="true"></script>
     <script src="~/js/analyze.js" asp-append-version="true"></script>
 }

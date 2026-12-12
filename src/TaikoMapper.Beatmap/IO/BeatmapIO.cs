@@ -1,6 +1,8 @@
 using osu.Game.Beatmaps;
 using osu.Game.Beatmaps.Formats;
 using osu.Game.IO;
+using osu.Game.Rulesets;
+using osu.Game.Rulesets.Taiko;
 using osu.Game.Skinning;
 using OsuBeatmap = osu.Game.Beatmaps.Beatmap;
 
@@ -16,6 +18,17 @@ namespace TaikoMapper.Beatmap.IO;
 /// </remarks>
 public static class BeatmapIo
 {
+    static BeatmapIo()
+    {
+        // The decoder learns which rulesets exist from their assemblies: the ones already loaded and the
+        // osu.Game.Rulesets.*.dll files next to the program, looked at once, on the first decode. A single-file build
+        // (the agent) has no such files, so unless osu!taiko's assembly is loaded by then, "Mode: 1" names a ruleset it
+        // doesn't know: it skips that line (it skips any line it fails on) and the map reads as an osu! one. Loading
+        // the assembly first, and handing the decoder its store, makes every build read taiko maps as taiko.
+        _ = typeof(TaikoRuleset).Assembly;
+        Decoder.RegisterDependencies(new AssemblyRulesetStore());
+    }
+
     /// <summary>Decodes a beatmap from an open stream. Does not take ownership of <paramref name="stream"/>.</summary>
     public static OsuBeatmap Decode(Stream stream)
     {

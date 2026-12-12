@@ -59,8 +59,9 @@ public sealed class TimingAnalyzer(
     /// Tier 2: detect tempo changes (using <paramref name="bpmPrior"/> — the song's dominant tempo — to
     /// resolve octave ambiguity), splitting into tempo regions. Each region's BPM is refined from its phase drift
     /// (and taken as a whole number when close to one), then gets the Tier-1 offset — but no drift re-anchors,
-    /// since refinement leaves none to correct. Ramps are then followed (<see cref="TempoRamps"/>), and long sections
-    /// whose beat sits off the grid get their own timing point (<see cref="PhaseShifts"/>). A single-tempo song with
+    /// since refinement leaves none to correct. Ramps are then followed (<see cref="TempoRamps"/>), long sections whose
+    /// beat sits off the grid get their own timing point (<see cref="PhaseShifts"/>), and so do short sections at another
+    /// tempo (<see cref="ShortTempoSections"/>). A single-tempo song with
     /// one beat throughout yields one segment.
     /// </summary>
     /// <param name="trace">Records what was weighed and decided, when given; the result is the same either way.</param>
@@ -77,8 +78,10 @@ public sealed class TimingAnalyzer(
         for (var k = 0; k < regions.Count; k++)
             AnchorRegion(odf, regions[k].Start, regions[k].End, regions[k].Bpm, beatsPerMeasure, isFirst: k == 0, refine: true, segments, trace);
         // A region that is really a tempo ramp is followed beat by beat from a steady neighbour; a long section on
-        // another beat at the same tempo gets its own timing point.
-        return PhaseShifts.Follow(odf, TempoRamps.Follow(odf, regions, segments, windows, trace), trace);
+        // another beat at the same tempo, and a short section at another tempo, get their own timing points. Short
+        // sections come last: split off first, they leave the regions too short to find a section on another beat in.
+        var followed = TempoRamps.Follow(odf, regions, segments, windows, trace);
+        return ShortTempoSections.Follow(odf, PhaseShifts.Follow(odf, followed, trace), trace);
     }
 
     /// <summary>

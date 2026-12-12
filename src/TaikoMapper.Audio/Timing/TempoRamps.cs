@@ -349,7 +349,7 @@ internal static class TempoRamps
     private static double FrameOf(OnsetEnvelope odf, double ms) => (ms - odf.FrameToMs(0)) * odf.FrameRate / 1000.0;
 
     /// <summary>The onset function against its own ±<see cref="NormalizeSeconds"/>: (x − mean) / standard deviation.</summary>
-    private static double[] Normalize(OnsetEnvelope odf)
+    internal static double[] Normalize(OnsetEnvelope odf)
     {
         var x = odf.Flux;
         var reach = (int)(NormalizeSeconds * odf.FrameRate);

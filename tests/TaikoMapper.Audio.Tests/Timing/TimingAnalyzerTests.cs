@@ -445,4 +445,89 @@ public class TimingAnalyzerTests
             Assert.That(trace.PhaseShifts, Is.Empty);
         });
     }
+    /// <summary>
+    /// A click on every beat at <paramref name="bpm"/>, except from <paramref name="from"/> to <paramref name="to"/>
+    /// seconds, where they run at <paramref name="sectionBpm"/>; the song's grid resumes on its first beat after. Before the
+    /// section, the beats come <paramref name="introShiftBeats"/> of a beat later. Half-beat clicks, softer, play throughout.
+    /// </summary>
+    private static (OnsetEnvelope Odf, List<double> BeatsMs) TempoSectionTrack(
+        double bpm, double seconds, double from, double to, double sectionBpm, double introShiftBeats = 0)
+    {
+        var frameRate = (double)SampleRate / HopSize;
+        var flux = new double[(int)(seconds * frameRate)];
+        var times = new List<double>();
+        var beat = 60.0 / bpm;
+        var t = 0.25;
+        for (; t < Math.Min(from, seconds - 1); t += beat)
+            times.Add(t + introShiftBeats * beat);
+        t += introShiftBeats * beat;
+        var sectionBeat = 60.0 / sectionBpm;
+        for (; t < Math.Min(to, seconds - 1); t += sectionBeat)
+            times.Add(t);
+        var resume = 0.25 + Math.Ceiling((t - 0.25) / beat) * beat;
+        for (t = resume; t < seconds - 1; t += beat)
+            times.Add(t);
+
+        var beats = new List<double>();
+        for (var k = 0; k < times.Count; k++)
+        {
+            var f = (int)Math.Round(times[k] * frameRate);
+            flux[f] = 1.0;
+            if (k + 1 < times.Count)
+                flux[(int)Math.Round((times[k] + times[k + 1]) / 2 * frameRate)] = 0.3;
+            beats.Add(f / frameRate * 1000.0);
+        }
+        return (new OnsetEnvelope(flux, SampleRate, HopSize, FrameSize), beats);
+    }
+
+    [Test]
+    public void A_short_section_at_another_tempo_gets_its_own_timing_point()
+    {
+        // Like the build-up of D-Frek's "Can Can (Frenchcore Version)": 8 s at 190.5 BPM in a 200 BPM song, too short for
+        // the tempo regions.
+        var (odf, beats) = TempoSectionTrack(bpm: 200, seconds: 120, from: 50, to: 58, sectionBpm: 190.5);
+        var trace = new TimingTrace();
+
+        var segments = new TimingAnalyzer().AnalyzeMultiTempo(odf, bpmPrior: 200.0, trace: trace);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(segments, Has.Count.EqualTo(3), "before, the section, after");
+            Assert.That(segments[1].Bpm, Is.EqualTo(190.5).Within(0.5));
+            Assert.That(segments[1].StartMs, Is.EqualTo(50_000).Within(350), "the section starts where its tempo does");
+            Assert.That(segments[2].Bpm, Is.EqualTo(200).Within(0.01));
+            Assert.That(OnGrid(segments, beats), Is.GreaterThanOrEqualTo(0.97));
+            Assert.That(trace.ShortTempos.Count(t => t.Accepted), Is.EqualTo(1));
+        });
+    }
+
+    [Test]
+    public void A_short_section_after_a_section_on_another_beat_keeps_both()
+    {
+        // The whole of "Can Can": the intro a third of a beat later than the drop's grid, then the build-up at 190.5 BPM.
+        var (odf, beats) = TempoSectionTrack(bpm: 200, seconds: 120, from: 40, to: 48, sectionBpm: 190.5, introShiftBeats: 1.0 / 3);
+
+        var segments = new TimingAnalyzer().AnalyzeMultiTempo(odf, bpmPrior: 200.0);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(segments.Select(s => Math.Round(s.Bpm)), Is.EqualTo(new[] { 200.0, 190.0, 200.0 }).Or.EqualTo(new[] { 200.0, 191.0, 200.0 }));
+            Assert.That(OnGrid(segments, beats), Is.GreaterThanOrEqualTo(0.97));
+        });
+    }
+
+    [Test]
+    public void A_steady_song_has_no_short_sections()
+    {
+        var (odf, _) = TempoSectionTrack(bpm: 185, seconds: 120, from: 120, to: 120, sectionBpm: 185);
+        var trace = new TimingTrace();
+
+        var segments = new TimingAnalyzer().AnalyzeMultiTempo(odf, bpmPrior: 185.0, trace: trace);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(segments, Has.Count.EqualTo(1));
+            Assert.That(trace.ShortTempos.Where(t => t.Accepted), Is.Empty);
+        });
+    }
 }

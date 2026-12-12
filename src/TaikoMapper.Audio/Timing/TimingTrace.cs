@@ -20,9 +20,18 @@ public sealed class TimingTrace
     /// <summary>Each tempo ramp tracked through a region, in the order tried, kept or not.</summary>
     public List<RampTrace> Ramps { get; } = [];
 
+    /// <summary>Each short section found at another tempo (<see cref="ShortTempoSections"/>), kept or not.</summary>
+    public List<ShortTempoTrace> ShortTempos { get; } = [];
+
     /// <summary>Each section found on another beat at the same tempo (<see cref="PhaseShifts"/>), kept or not.</summary>
     public List<PhaseShiftTrace> PhaseShifts { get; } = [];
 }
+
+/// <summary>A short section at another tempo: its first and last beats, its tempo and how well its beats fit.</summary>
+/// <param name="Gain">How much higher its beats sit on the onset function than the region's grid there (z).</param>
+/// <param name="Fit">How high its beats sit on the onset function (z).</param>
+/// <param name="Accepted">It passed the tests and got its own timing point.</param>
+public sealed record ShortTempoTrace(double FromMs, double ToMs, double Bpm, double Gain, double Fit, bool Accepted);
 
 /// <param name="RawBpm">The window's own tempo estimate.</param>
 /// <param name="SmoothedBpm">After a median of three windows.</param>

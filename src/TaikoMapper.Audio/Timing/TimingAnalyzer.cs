@@ -59,7 +59,9 @@ public sealed class TimingAnalyzer(
     /// Tier 2: detect tempo changes (using <paramref name="bpmPrior"/> — the song's dominant tempo — to
     /// resolve octave ambiguity), splitting into tempo regions. Each region's BPM is refined from its phase drift
     /// (and taken as a whole number when close to one), then gets the Tier-1 offset — but no drift re-anchors,
-    /// since refinement leaves none to correct. A single-tempo song yields one segment.
+    /// since refinement leaves none to correct. Ramps are then followed (<see cref="TempoRamps"/>), and long sections
+    /// whose beat sits off the grid get their own timing point (<see cref="PhaseShifts"/>). A single-tempo song with
+    /// one beat throughout yields one segment.
     /// </summary>
     /// <param name="trace">Records what was weighed and decided, when given; the result is the same either way.</param>
     public IReadOnlyList<TimingSegment> AnalyzeMultiTempo(OnsetEnvelope odf, double bpmPrior, int beatsPerMeasure = 4, TimingTrace? trace = null)
@@ -74,8 +76,9 @@ public sealed class TimingAnalyzer(
         // Fully-automatic: refine each region's BPM from its phase drift so the grid doesn't slide.
         for (var k = 0; k < regions.Count; k++)
             AnchorRegion(odf, regions[k].Start, regions[k].End, regions[k].Bpm, beatsPerMeasure, isFirst: k == 0, refine: true, segments, trace);
-        // A region that is really a tempo ramp is followed beat by beat from a steady neighbour.
-        return TempoRamps.Follow(odf, regions, segments, windows, trace);
+        // A region that is really a tempo ramp is followed beat by beat from a steady neighbour; a long section on
+        // another beat at the same tempo gets its own timing point.
+        return PhaseShifts.Follow(odf, TempoRamps.Follow(odf, regions, segments, windows, trace), trace);
     }
 
     /// <summary>
@@ -187,7 +190,8 @@ public sealed class TimingAnalyzer(
             region.OffsetMs = segStart;
         }
         // A refined BPM leaves no drift to correct, and re-anchoring then only moved stretches onto wrong phases
-        // (fewer beats on the map's grid in the 500-set sample); it stays for a BPM given by hand.
+        // (fewer beats on the map's grid in the 500-set sample); it stays for a BPM given by hand. Long sections off
+        // the grid are followed, with stricter rules, by PhaseShifts.
         if (regionEnd <= regionStart || refine)
             return;
 
@@ -394,7 +398,7 @@ public sealed class TimingAnalyzer(
     /// (about as good with a start vote's weight halved or raised by half, or with 8 or 32 section starts). Without
     /// band energies it never shifts.
     /// </summary>
-    private static double BeatPhaseShiftMs(OnsetEnvelope odf, int start, int end, double offsetMs, double beatMs, RegionTrace? trace = null)
+    internal static double BeatPhaseShiftMs(OnsetEnvelope odf, int start, int end, double offsetMs, double beatMs, RegionTrace? trace = null)
     {
         if (odf.BandCount < 2)
             return 0.0;

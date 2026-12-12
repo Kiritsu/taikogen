@@ -356,4 +356,93 @@ public class TimingAnalyzerTests
             Assert.That(trace.Ramps, Is.Empty, "both regions are steady: nothing to follow");
         });
     }
+
+    /// <summary>
+    /// A steady track at <paramref name="bpm"/>: beats on one grid, except from <paramref name="shiftFrom"/> to
+    /// <paramref name="shiftTo"/> seconds, where they come <paramref name="shiftBeats"/> of a beat later, a little softer.
+    /// Half-beat clicks, softer still, play throughout.
+    /// </summary>
+    private static (OnsetEnvelope Odf, List<double> BeatsMs) ShiftedSectionTrack(double bpm, double seconds, double shiftFrom, double shiftTo, double shiftBeats)
+    {
+        var frameRate = (double)SampleRate / HopSize;
+        var flux = new double[(int)(seconds * frameRate)];
+        var beats = new List<double>();
+        var beat = 60.0 / bpm;
+        for (var k = 0; ; k++)
+        {
+            var t = 0.25 + k * beat;
+            var shifted = t >= shiftFrom && t < shiftTo;
+            if (shifted)
+                t += shiftBeats * beat;
+            var f = (int)Math.Round(t * frameRate);
+            var off = (int)Math.Round((t + beat / 2) * frameRate);
+            if (off >= flux.Length)
+                break;
+            flux[f] = shifted ? 0.7 : 1.0;
+            flux[off] = 0.3;
+            beats.Add(f / frameRate * 1000.0);
+        }
+        return (new OnsetEnvelope(flux, SampleRate, HopSize, FrameSize), beats);
+    }
+
+    [Test]
+    public void A_long_section_on_another_beat_at_the_same_tempo_gets_its_own_timing_point()
+    {
+        // Like D-Frek's "Can Can (Frenchcore Version)": 200 BPM throughout, the intro's beat a third of a beat later.
+        var (odf, beats) = ShiftedSectionTrack(bpm: 200, seconds: 120, shiftFrom: 0, shiftTo: 40, shiftBeats: 1.0 / 3);
+        var trace = new TimingTrace();
+
+        var segments = new TimingAnalyzer().AnalyzeMultiTempo(odf, bpmPrior: 200.0, trace: trace);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(segments, Has.Count.EqualTo(2), "the intro, then the rest");
+            Assert.That(segments.Select(s => s.Bpm), Is.All.EqualTo(200).Within(0.01));
+            Assert.That(segments[1].StartMs, Is.EqualTo(40_000).Within(400), "the change is where the beat moves");
+            Assert.That(OnGrid(segments, beats.Where(b => b < 40_000)), Is.GreaterThanOrEqualTo(0.98), "the intro's beats are on its grid");
+            Assert.That(OnGrid(segments, beats.Where(b => b >= 40_000)), Is.GreaterThanOrEqualTo(0.98), "so are the rest's");
+            Assert.That(trace.PhaseShifts.Single(p => p.Accepted).ShiftMs, Is.EqualTo(100).Within(5).Or.EqualTo(-200).Within(5));
+        });
+    }
+
+    [Test]
+    public void A_section_in_the_middle_on_another_beat_is_put_back_on_the_grid_after_it()
+    {
+        var (odf, beats) = ShiftedSectionTrack(bpm: 170, seconds: 120, shiftFrom: 40, shiftTo: 75, shiftBeats: 0.25);
+
+        var segments = new TimingAnalyzer().AnalyzeMultiTempo(odf, bpmPrior: 170.0);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(segments, Has.Count.EqualTo(3));
+            Assert.That(OnGrid(segments, beats), Is.GreaterThanOrEqualTo(0.97));
+        });
+    }
+
+    [Test]
+    public void A_section_stressing_the_off_beat_keeps_the_grid()
+    {
+        // Half a beat later is where hi-hats and off-beat basses fold: not a section of its own.
+        var (odf, _) = ShiftedSectionTrack(bpm: 180, seconds: 120, shiftFrom: 40, shiftTo: 80, shiftBeats: 0.5);
+        var trace = new TimingTrace();
+
+        var segments = new TimingAnalyzer().AnalyzeMultiTempo(odf, bpmPrior: 180.0, trace: trace);
+
+        Assert.That(segments, Has.Count.EqualTo(1));
+    }
+
+    [Test]
+    public void A_steady_song_keeps_one_timing_point()
+    {
+        var (odf, _) = ShiftedSectionTrack(bpm: 175, seconds: 120, shiftFrom: 0, shiftTo: 0, shiftBeats: 0);
+        var trace = new TimingTrace();
+
+        var segments = new TimingAnalyzer().AnalyzeMultiTempo(odf, bpmPrior: 175.0, trace: trace);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(segments, Has.Count.EqualTo(1));
+            Assert.That(trace.PhaseShifts, Is.Empty);
+        });
+    }
 }

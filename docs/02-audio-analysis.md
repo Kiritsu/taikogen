@@ -123,6 +123,26 @@ measured to do more harm than good: with a refined BPM there is no drift left, a
 section (syncopation, a breakdown) could fool the tracker into shifting a stretch of the map onto the wrong
 phase.
 
+**Sections on another beat.** Some songs keep their tempo but not their beat: a long section's hits sit a fraction
+of a beat away from the rest. In D-Frek's "Can Can (Frenchcore Version)" the intro's hits come a third of a beat after
+the drop's grid for 30 s; the song's offset follows the louder drop, so the generated notes there all landed a third
+of a beat early. Mappers give such a section a timing point of its own at the same BPM (72 of the corpus's 4,344
+sets, for 10 s or more). [`PhaseShifts`](../src/TaikoMapper.Audio/Timing/PhaseShifts.cs) finds them with stricter
+rules than the drift tracker above:
+
+- the onset function is folded into one beat over four-bar windows a bar apart, against the grid;
+- windows in a row that agree on a shift of at least a tenth of a beat, each folding at least 1.3× stronger there than
+  on the grid, make a candidate section (two stray windows may sit inside it); about half a beat is left alone, as
+  that is where hi-hats and off-beat basses fold in sections that keep the beat;
+- over at least eight bars, the onset function must peak 1.5× higher on the section's beats than on the grid's, and
+  the section's own half-beat vote decides between its fold and the other half;
+- its edges go on the beat that best splits the peaks, the grid's before and the section's after (and back).
+
+A tempo a little off drifts away from the beat the same way, a section at a time, and is followed the same way. On the
+72 sets whose maps re-phase a section, the share of the map's beats on our grid (below) went from 59.9% to 67.2% (maps
+at 90% or more: 47 → 74 of 179, none worse); on the 500-set sample, from 84.8% to 86.2% (1,419 → 1,438 of 1,847;
+five maps lost a point). Leaving alone shifts that kept moving one way, as a drifting tempo makes them, gave 85.9%.
+
 **Tier 2 — tempo changes.** Some songs genuinely change tempo. The analyzer estimates the tempo in
 large sliding windows and looks for a sustained shift. The trap is that dense sections make a window's
 estimate lock onto a simple *metrical ratio* of the true tempo (×½, ×4⁄3, ×2…) — a false alarm. So any
@@ -169,7 +189,8 @@ Every decision can be looked at: given a [`TimingTrace`](../src/TaikoMapper.Audi
 (`RhythmAnalyzer.Analyze(…, trace)`), detection records the tempo windows (as found, median-filtered, snapped),
 the regions before and after merging, and for each region the tempo found, refined (with the phase slope and its
 windows) and used, where the beat fold put the beat, each half-beat vote (bands 1–4, the first onset, the section
-starts), each tempo ramp tried (its span, tempos, gain and whether it was kept) and, for a BPM given by hand, the
+starts), each tempo ramp tried (its span, tempos, gain and whether it was kept), each section found on another beat (its
+span, shift, gain and whether it got its own timing point) and, for a BPM given by hand, the
 drift per window and the re-anchors. It only records: the timing is the
 same with or without one (tested on synthetic tracks and checked on corpus songs). The analysis page shows it
 ([docs/08](08-website.md), 8.3).

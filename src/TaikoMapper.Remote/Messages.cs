@@ -148,7 +148,7 @@ public static class JobLimits
     public const long MaxResultBytes = 96L * 1024 * 1024;
 
     /// <summary>Songs fetched from a link (<see cref="JobRequest.SongUrl"/>): at most this long…</summary>
-    public const int MaxLinkedSongMinutes = 15;
+    public const int MaxLinkedSongMinutes = 120;
 
     /// <summary>…and kept as this format.</summary>
     public const string LinkedSongExtension = ".mp3";

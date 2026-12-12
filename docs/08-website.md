@@ -58,7 +58,7 @@ Three projects:
    empty. An agent without `links` in its features is refused (409). The site keeps no song for such a job: the agent
    fetches it ([`LinkedSongs`](../src/TaikoMapper.Agent/LinkedSongs.cs), with
    [YoutubeExplode](https://github.com/Tyrrrz/YoutubeExplode), MIT). It takes the video's best AAC audio, refuses live
-   streams and videos over 15 minutes, and makes it an `.mp3` (192 kbps) with Windows' Media Foundation, since osu!
+   streams and videos over 2 hours, and makes it an `.mp3` (192 kbps) with Windows' Media Foundation, since osu!
    plays `.mp3` and `.ogg` but not `.m4a`. It names what was left empty after the video
    ([`SongNames`](../src/TaikoMapper.Agent/SongNames.cs)):
    - "Artist - Title" splits at the dash.

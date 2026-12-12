@@ -951,8 +951,14 @@
     let mapIndex = -1; // the one compared with (its index among those sent), or -1
 
     function prepareMap(m, name) {
-        const notes = (m.notes || []).map((n) => ({ time: n.timeMs, kat: n.kat, big: n.big })).sort((a, b) => a.time - b.time);
-        const rolls = (m.rolls || []).map((r) => ({ start: r.startMs, end: r.endMs, swell: r.swell, big: r.big })).sort((a, b) => a.start - b.start);
+        // What the PC's model thinks of each note (older agents: nothing), carried with it before sorting.
+        const view = m.model ?? null;
+        const notes = (m.notes || []).map((n, i) => ({
+            time: n.timeMs, kat: n.kat, big: n.big,
+            model: view?.hit?.[i] != null ? { hit: view.hit[i], colour: view.colour[i], size: view.size[i] } : null,
+        })).sort((a, b) => a.time - b.time);
+        const rolls = (m.rolls || []).map((r, i) => ({ start: r.startMs, end: r.endMs, swell: r.swell, big: r.big, model: view?.rolls?.[i] ?? null }))
+            .sort((a, b) => a.start - b.start);
         return {
             index: m.index,
             name,
@@ -964,7 +970,19 @@
             notes,
             rolls,
             hits: [...notes.map((n) => n.time), ...rolls.map((r) => r.start)].sort((a, b) => a - b),
+            model: view ? { name: view.model, style: view.style, expected: expectedTicks(view) } : null,
         };
+    }
+
+    // The ticks where the model put at least 2% on a note: { time, p } each, in order.
+    function expectedTicks(view) {
+        const times = bytes(view.expectedTimes || '');
+        const levels = bytes(view.expectedLevels || '');
+        const data = new DataView(times.buffer);
+        const ticks = [];
+        for (let i = 0; i < levels.length && (i + 1) * 4 <= times.length; i++)
+            ticks.push({ time: data.getFloat32(i * 4, true), p: levels[i] / 255 });
+        return ticks.sort((a, b) => a.time - b.time);
     }
 
     const usableMaps = () => report.maps.filter((m) => !m.problem && m.hits.length && m.segments.length);
@@ -1129,6 +1147,8 @@
                     warn: notes.matched < 0.5,
                     text: `${percent(notes.matched)} of its ${notes.count} notes have an onset within ${matchMs} ms; those onsets are heard ${Math.abs(notes.median) < 0.5 ? 'right on' : `${Math.abs(notes.median).toFixed(0)} ms ${notes.median > 0 ? 'after' : 'before'}`} the notes (median).`,
                 });
+            if (map.model)
+                items.push(...modelItems(map));
             if (map.audioFile && song && map.audioFile.toLowerCase() !== song.name.toLowerCase())
                 items.push({ text: `It plays “${map.audioFile}”, and the song analysed is “${song.name}”: if that's another file, its timing may not fit this one.` });
         }
@@ -1145,6 +1165,137 @@
             list.append(li);
         }
         box.append(list);
+        if (map?.model)
+            box.append(modelMoments(map));
+    }
+
+    // ---- what the model thinks of the map ------------------------------------------------------------------------
+
+    // The PC's model read the map tick by tick, as it read the maps it learned from: at each tick, given the song and
+    // the map up to there, how likely a note was. A likely note is one it would have placed; an unlikely one is
+    // something it doesn't hear or doesn't expect.
+    const chance = (p) => (p < 0.005 ? '<1%' : `${Math.round(p * 100)}%`); // sent to three decimals: 0 is under 0.05%
+    const mean = (list) => list.reduce((sum, v) => sum + v, 0) / list.length;
+    const scored = (map) => map.notes.filter((n) => n.model);
+
+    // The note's divisor against the map's own beats (1 for a beat, 2 for a half beat…), or 0 off all of them.
+    function divisorOf(map, t) {
+        const s = map.segments[segmentIndexAt(t, map.segments)];
+        const beats = (t - s.start) / s.beat;
+        return divisors.find((d) => (Math.abs(beats * d - Math.round(beats * d)) * s.beat) / d <= 2) ?? 0;
+    }
+
+    // Was an onset heard within 25 ms of `t`?
+    function heard(t) {
+        const onsets = report.byTime;
+        const i = firstFrom(onsets, t, 'time');
+        return [onsets[i - 1], onsets[i]].some((o) => o && Math.abs(o.time - t) <= matchMs);
+    }
+
+    // Is there a note or roll start of the map within `withinMs` of `t`?
+    function mapHitNear(map, t, withinMs) {
+        let lo = 0;
+        let hi = map.hits.length;
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (map.hits[mid] < t - withinMs) lo = mid + 1; else hi = mid;
+        }
+        return lo < map.hits.length && map.hits[lo] <= t + withinMs;
+    }
+
+    // Where the model was at least even on a note and the map has none near: the peaks of its curve, likeliest first.
+    function missedByMap(map) {
+        if (map.model.missed)
+            return map.model.missed;
+        const ticks = map.model.expected;
+        const near = 40;
+        const inRoll = (t) => map.rolls.some((r) => t >= r.start - near && t <= r.end + near);
+        const peaks = [];
+        for (let i = 0; i < ticks.length; i++) {
+            const k = ticks[i];
+            if (k.p < 0.5)
+                continue;
+            let top = true;
+            for (let j = i - 1; top && j >= 0 && ticks[j].time >= k.time - near; j--)
+                top = ticks[j].p <= k.p;
+            for (let j = i + 1; top && j < ticks.length && ticks[j].time <= k.time + near; j++)
+                top = ticks[j].p < k.p;
+            if (top && !mapHitNear(map, k.time, near) && !inRoll(k.time))
+                peaks.push(k);
+        }
+        return (map.model.missed = peaks.sort((a, b) => b.p - a.p));
+    }
+
+    function modelItems(map) {
+        const notes = scored(map);
+        if (!notes.length)
+            return [];
+        const items = [];
+        const share = (test) => percent(notes.filter(test).length / notes.length);
+        const style = map.model.style ? `in ${map.model.style}'s learned style` : 'in the generic style (it never learned this mapper)';
+        items.push({
+            text: `The model (${map.model.name}, ${style}) read the map note by note: it gave its notes ${chance(mean(notes.map((n) => n.model.hit)))} on average, `
+                + `and ${share((n) => n.model.hit >= 0.5)} of them even odds or better. Given a note, it agreed on the colour of ${share((n) => n.model.colour >= 0.5)} `
+                + `and the size of ${share((n) => n.model.size >= 0.5)}.`,
+        });
+
+        const byDivisor = [1, 2, 4, 8, 16, 3, 6, 12, 0]
+            .map((d) => ({ d, list: notes.filter((n) => divisorOf(map, n.time) === d) }))
+            .filter((x) => x.list.length >= 5)
+            .map((x) => `${x.d ? divisorName[x.d] : 'off the beat'} ${chance(mean(x.list.map((n) => n.model.hit)))} (${x.list.length})`);
+        if (byDivisor.length > 1)
+            items.push({ text: `By rhythm, against its own beats: ${byDivisor.join(' · ')}.` });
+
+        const withOnset = notes.filter((n) => heard(n.time));
+        const without = notes.filter((n) => !heard(n.time));
+        if (withOnset.length && without.length) {
+            const a = mean(withOnset.map((n) => n.model.hit));
+            const b = mean(without.map((n) => n.model.hit));
+            items.push({
+                warn: b < 0.5 * a,
+                text: `Notes with an onset heard within ${matchMs} ms: ${chance(a)} on average (${withOnset.length}); without one: ${chance(b)} (${without.length})`
+                    + (b < 0.5 * a ? ': what the analysis doesn\'t hear, the model mostly doesn\'t place.' : '.'),
+            });
+        }
+
+        const missed = missedByMap(map);
+        if (missed.length)
+            items.push({ text: `It expected a note (even odds or better) at ${missed.length} ${missed.length === 1 ? 'place' : 'places'} where the map has none.` });
+        return items;
+    }
+
+    // Chips that jump to its least expected notes, and to where it expected a note the map doesn't have.
+    function modelMoments(map) {
+        const box = document.createElement('div');
+        box.className = 'moments';
+        const row = (title, moments) => {
+            if (!moments.length)
+                return;
+            const line = document.createElement('p');
+            line.append(title);
+            for (const m of moments) {
+                const chip = document.createElement('button');
+                chip.type = 'button';
+                chip.className = 'chip';
+                chip.textContent = `${clockText(m.time)} ${m.what} ${chance(m.p)}`;
+                chip.addEventListener('click', () => showAt(m.time));
+                line.append(' ', chip);
+            }
+            box.append(line);
+        };
+        row('Its least expected notes:', [...scored(map)].sort((a, b) => a.model.hit - b.model.hit).slice(0, 6)
+            .map((n) => ({ time: n.time, what: `${n.big ? 'big ' : ''}${n.kat ? 'kat' : 'don'}`, p: n.model.hit })));
+        row('Where it expected a note the map hasn\'t:', missedByMap(map).slice(0, 6).map((k) => ({ time: k.time, what: 'none', p: k.p })));
+        return box;
+    }
+
+    // Zooms in on a moment (to a few beats) and puts the playhead there.
+    function showAt(ms) {
+        follow.checked = false;
+        view.span = Math.min(view.span, 4000);
+        view.start = ms - view.span / 2;
+        clampView();
+        seek(ms);
     }
 
     // ---- facts ---------------------------------------------------------------------------------------------------
@@ -1512,12 +1663,13 @@
     // Lanes of the timeline, top to bottom ([top, bottom] each), laid out for what there is to show.
     let lanes = {};
     let fine = [0, 0]; // where the beat's subdivisions are drawn: down through the lanes of single hits
-    const laneSizes = { ruler: 20, waveform: 56, spectrum: 100, strength: 90, onsets: 84, map: 60, timing: 112, internals: 130 };
+    const laneSizes = { ruler: 20, waveform: 56, spectrum: 100, strength: 90, onsets: 84, map: 60, model: 64, timing: 112, internals: 130 };
     const showingInternals = () => report?.internals?.regions?.length && $('show-internals').checked;
 
     function layout() {
         const wave = report?.waveform && $('show-wave').checked;
-        const order = ['ruler', ...(wave ? ['waveform'] : []), 'spectrum', 'strength', 'onsets', ...(currentMap() ? ['map'] : []), 'timing',
+        const order = ['ruler', ...(wave ? ['waveform'] : []), 'spectrum', 'strength', 'onsets', ...(currentMap() ? ['map'] : []),
+            ...(currentMap()?.model ? ['model'] : []), 'timing',
             ...(showingInternals() ? ['internals'] : [])];
         $('internals-toggle').hidden = !report?.internals?.regions?.length;
         if (report)
@@ -1530,7 +1682,7 @@
             lanes[name] = [y, y + laneSizes[name]];
             y += laneSizes[name] + (name === 'ruler' ? 2 : 4);
         }
-        fine = [(lanes.waveform || lanes.spectrum)[0], (lanes.map || lanes.onsets)[1]];
+        fine = [(lanes.waveform || lanes.spectrum)[0], (lanes.model || lanes.map || lanes.onsets)[1]];
         timeline.style.height = `${y}px`;
         requestDraw();
     }
@@ -1548,6 +1700,7 @@
         drawStrength(g, w, pps);
         drawOnsets(g, w, pps, x);
         drawMap(g, w, pps, x);
+        drawModel(g, w, pps, x);
         drawTiming(g, w, x);
         drawInternals(g, w, x);
 
@@ -1572,6 +1725,7 @@
             [report.peaks ? 'onset strength — an onset is a peak over the orange bar' : 'onset strength', lanes.strength],
             ['onsets, on their tick', lanes.onsets],
             ...(lanes.map ? [[`map: ${currentMap().label} — its notes, and its own beats in orange`, lanes.map]] : []),
+            ...(lanes.model ? [['model: how likely a note was on each tick — red and blue at the map\'s notes, grey where it has none (line: even odds)', lanes.model]] : []),
             ['timing: onsets against the quarter beats (late ↑ early ↓)', lanes.timing],
             ...(lanes.internals ? [[report.internals.tempoWindows.length
                 ? 'internals: tempo per 8 s window (dots as found, blue snapped), regions (orange found, white used) · beat phase per window and its slope'
@@ -2148,6 +2302,66 @@
         }
     }
 
+    // What the model thought, tick by tick: a bar as tall as the chance of a note there. At the map's notes the bar is
+    // its colour, over a dot, so a note the model didn't expect is a dot with no bar; grey bars are ticks the map left
+    // empty, so a tall one is a note the model expected and the author didn't place. Rolls in yellow, swells orange.
+    function drawModel(g, w, pps, x) {
+        const map = currentMap();
+        if (!map?.model || !lanes.model)
+            return;
+        const [top, bottom] = lanes.model;
+        const base = bottom - 5;
+        const height = bottom - top - 22;
+        const end = view.start + view.span;
+        const slack = (8 * view.span) / Math.max(1, w);
+        const bar = Math.max(1, Math.min(3, (map.segments[0].beat / 8) * pps));
+
+        g.globalAlpha = 0.05;
+        g.fillStyle = colors.kat;
+        g.fillRect(0, top, w, bottom - top);
+        g.globalAlpha = 1;
+        segment(g, 0, base - height / 2, w, base - height / 2, colors.muted, 0.5, 1, true);
+
+        const ticks = map.model.expected;
+        g.fillStyle = colors.muted;
+        g.globalAlpha = 0.6;
+        for (let i = firstFrom(ticks, view.start - slack, 'time'); i < ticks.length && ticks[i].time <= end + slack; i++)
+            g.fillRect(x(ticks[i].time) - bar / 2, base - ticks[i].p * height, bar, ticks[i].p * height);
+        g.globalAlpha = 1;
+
+        for (const roll of map.rolls) {
+            if (roll.model === null || roll.start < view.start - slack || roll.start > end + slack)
+                continue;
+            g.fillStyle = roll.swell ? colors.warn : '#e8b80e';
+            g.fillRect(x(roll.start) - bar, base - roll.model * height, bar * 2, roll.model * height);
+        }
+        const notes = map.notes;
+        for (let i = firstFrom(notes, view.start - slack, 'time'); i < notes.length && notes[i].time <= end + slack; i++) {
+            const n = notes[i];
+            if (!n.model)
+                continue;
+            const at = x(n.time);
+            g.fillStyle = n.kat ? colors.kat : colors.accent;
+            g.fillRect(at - bar / 2 - 0.5, base - n.model.hit * height, bar + 1, n.model.hit * height);
+            g.beginPath();
+            g.arc(at, base + 1.5, Math.max(1.5, Math.min(3, bar)), 0, Math.PI * 2);
+            g.fill();
+        }
+    }
+
+    // The model's chance of a note on the tick nearest `ms`, within `withinMs`.
+    function nearestExpected(ms, withinMs) {
+        const ticks = currentMap()?.model?.expected;
+        if (!ticks?.length)
+            return null;
+        const i = firstFrom(ticks, ms, 'time');
+        let best = null;
+        for (const k of [ticks[i - 1], ticks[i]])
+            if (k && Math.abs(k.time - ms) <= withinMs && (best === null || Math.abs(k.time - ms) < Math.abs(best.time - ms)))
+                best = k;
+        return best;
+    }
+
     function nearestMapNote(ms, withinMs) {
         const notes = currentMap()?.notes;
         if (!notes?.length)
@@ -2209,6 +2423,12 @@
                 const heard = nearestOnset(note.time, matchMs);
                 const gap = heard ? heard.time - note.time : null;
                 parts.push(`map: ${note.big ? 'big ' : ''}${note.kat ? 'kat' : 'don'}${gap === null ? `, no onset within ${matchMs} ms` : `, an onset heard ${Math.abs(gap) < 0.5 ? 'right on it' : `${Math.abs(gap).toFixed(0)} ms ${gap > 0 ? 'after' : 'before'}`}`}`);
+                if (note.model)
+                    parts.push(`model: ${chance(note.model.hit)} a note here, ${chance(note.model.colour)} this colour, ${chance(note.model.size)} this size`);
+            } else if (hoverLane === 'model') {
+                const tick = nearestExpected(ms, 8 * view.span / Math.max(1, timeline.clientWidth));
+                if (tick)
+                    parts.push(`model: ${chance(tick.p)} a note here; the map has none`);
             }
             const local = trendAt(ms);
             if (local !== null)

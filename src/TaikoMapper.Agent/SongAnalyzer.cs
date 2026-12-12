@@ -25,11 +25,15 @@ public static class SongAnalyzer
     private const double QuietPercentile = 0.05;
 
     /// <param name="maps">Beatmaps (.osu) to compare with, reported in <see cref="AnalysisReport.Maps"/>.</param>
-    public static AnalysisReport Analyze(string audioPath, AnalysisRequest request, IReadOnlyList<string>? maps = null)
+    /// <param name="model">The PC's model, to say what it thinks of each map's notes; null says nothing.</param>
+    public static AnalysisReport Analyze(string audioPath, AnalysisRequest request, IReadOnlyList<string>? maps = null, LoadedModel? model = null)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var report = Analyze(AudioDecoder.Decode(audioPath), request);
-        return maps is { Count: > 0 } ? report with { Maps = ReferenceMaps.Read(maps) } : report;
+        var audio = AudioDecoder.Decode(audioPath);
+        var report = Analyze(audio, request);
+        return maps is { Count: > 0 }
+            ? report with { Maps = ReferenceMaps.Read(maps, model is null ? null : ModelViews.For(audio, model)) }
+            : report;
     }
 
     public static AnalysisReport Analyze(MonoAudio audio, AnalysisRequest request)

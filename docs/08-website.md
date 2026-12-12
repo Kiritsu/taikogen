@@ -184,6 +184,26 @@ fetches its `.osz` and hands it over the same way as a song the other way (`hand
 the mapset generated, its song analysed and its difficulties drawn over what the mapper heard. A song chosen before the
 PC is connected is analysed once it is.
 
+**What the model thinks of a map.** With the maps, the PC's model reads each of them note by note
+([`MapScorer`](../src/TaikoMapper.Ml/Evaluation/MapScorer.cs), packed by
+[`ModelViews`](../src/TaikoMapper.Agent/ModelViews.cs) into the map's `model`): tick by tick on the map's own timing,
+fed the map's own previous token as in training, with the song's features built exactly as training builds them
+(`CorpusBuilder.Encode`, conditioned on the map's star rating), in its creator's learned style when the model learned
+them, else the generic one. At each tick it says how likely each token was given the song and the map up to there,
+training's class weights divided out (the empty tick weighed 0.2 in its loss, so its raw odds overstate a note). Each
+note gets how likely a note was on its tick, its colour given a note, and its size given its colour; each roll, how
+likely a roll of its kind was to start there; and every tick where a note was at least 2% likely is sent (time and
+chance), notes or not. The maps are read side by side (9 maps of a 4-minute song: 12 s). A **model** lane under the
+map's draws a bar per tick as tall as that chance: red or blue at the map's notes, over a dot, so a note the model
+didn't expect is a dot with no bar, and grey where the map has none, so a tall grey bar is a note the model expected and
+the author didn't place. Pointing at a note adds "model: 73% a note here, 91% this colour, 98% this size". The
+comparison adds the mean over the map's notes and how many were even odds or better, colour and size agreement, the mean
+by rhythm (each note's divisor against the map's own beats), the mean for notes with an onset heard within 25 ms and
+without one (what the analysis doesn't hear, the model can't place), how many peaks of its curve at even odds or better
+have no note of the map within 40 ms, and chips that jump to the least expected notes and to those peaks. A map by a
+mapper the model learned may be one it trained on: there it knows the answers, and its view is only fair on maps it
+never saw. Older agents send no `model`, and the page shows nothing more.
+
 **Analysed lately.** The last five analyses are kept in the browser's own IndexedDB (`wwwroot/js/recent.js`, a
 database of its own, `taiko-recent`: a line each to list, and the song, the maps sent with it, the timing asked for and
 the report apart), so a reload or another visit opens one again — **Open** — without the PC, and **Analyse again**
@@ -271,4 +291,8 @@ that kept mapsets never overwrite each other, and the analysis report (a kick tr
 sizes, timing set by hand, how the onsets were picked — every one a peak over its bar — the waveform (silence, then
 each kick), how the timing was found (tempo windows when detected, drift with a BPM given, nothing with both), and
 the names the page reads), and the maps read with it (a taiko map's timing, notes,
-rolls and star rating; a map for another mode or a file that isn't one says why, in its place).
+rolls and star rating; a map for another mode or a file that isn't one says why, in its place; what a model thinks of a
+map goes with it, and a map the model can't read is still compared; its view to three decimals, its ticks under 2% left
+out). [`TaikoMapper.Ml.Tests`](../tests/TaikoMapper.Ml.Tests) checks that `MapScorer` scores every note as a
+teacher-forced pass with the class weights divided out (against the same pass done by hand), reads a mapper the model
+never learned in the generic style, and says nothing of the rolls with a model trained before them.

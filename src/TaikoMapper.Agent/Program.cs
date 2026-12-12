@@ -358,7 +358,7 @@ static async Task<(int ExitCode, bool HandedOver)> ServeAsync(
             if (work is AnalysisAssignment analysis)
             {
                 running = analysis.JobId;
-                await AnalyzeAsync(hub, runner, analysis, stop.Token);
+                await AnalyzeAsync(hub, runner, analysis, model, stop.Token);
                 running = null;
                 continue;
             }
@@ -430,7 +430,7 @@ static async Task<(int ExitCode, bool HandedOver)> ServeAsync(
 }
 
 // An analysis for the website's analysis page: quick, and nothing is kept on this PC.
-static async Task AnalyzeAsync(HubConnection hub, JobRunner runner, AnalysisAssignment assignment, CancellationToken stop)
+static async Task AnalyzeAsync(HubConnection hub, JobRunner runner, AnalysisAssignment assignment, LoadedModel model, CancellationToken stop)
 {
     Console.WriteLine();
     Console.WriteLine(assignment.Maps > 0
@@ -438,7 +438,7 @@ static async Task AnalyzeAsync(HubConnection hub, JobRunner runner, AnalysisAssi
         : "Analysing a song for the website…");
     try
     {
-        var outcome = await runner.AnalyzeAsync(assignment, progress => ReportProgress(hub, progress), stop);
+        var outcome = await runner.AnalyzeAsync(assignment, progress => ReportProgress(hub, progress), stop, model);
         await hub.InvokeAsync(Protocol.FromAgent.Finish, outcome.Result, stop);
         var report = outcome.Report;
         var tempo = string.Join(", ", report.Timing.Segments.Select(s => $"{s.Bpm:0.##} BPM"));

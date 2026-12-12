@@ -1,5 +1,7 @@
 using NUnit.Framework;
 using TaikoMapper.Agent;
+using TaikoMapper.Ml.Evaluation;
+using TaikoMapper.Remote;
 
 namespace TaikoMapper.Agent.Tests;
 
@@ -78,6 +80,59 @@ public class ReferenceMapsTests
             Assert.That(map.Rolls.Select(r => (r.StartMs, r.Swell)), Is.EqualTo(new[] { (2250.0, false), (4250.0, true) }));
             Assert.That(map.Rolls[1].EndMs, Is.EqualTo(5250.0));
             Assert.That(map.StarRating, Is.GreaterThan(0));
+        });
+    }
+
+    [Test]
+    public void A_taiko_map_carries_what_the_model_thinks_of_it()
+    {
+        var path = Write("taiko.osu", Map(1, """
+            256,192,250,1,0,0:0:0:0:
+            256,192,750,1,8,0:0:0:0:
+            """));
+        var view = new AnalysisModelView("test model", null, [0.5], [0.5], [0.5], [], "", "");
+        var read = new List<string>();
+
+        var map = ReferenceMaps.Read([path], beatmap =>
+        {
+            read.Add(beatmap.Metadata.Author.Username);
+            return view;
+        })[0];
+        var without = ReferenceMaps.Read([path], _ => null)[0];
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(map.Model, Is.SameAs(view));
+            Assert.That(read, Is.EqualTo(new[] { "someone" }), "the map read by osu!'s code is the one scored");
+            Assert.That(without.Model, Is.Null);
+            Assert.That(without.Notes, Has.Count.EqualTo(2), "a map the model can't read is still compared");
+        });
+    }
+
+    [Test]
+    public void The_models_view_goes_to_three_decimals_with_its_likely_ticks_packed()
+    {
+        var score = new MapScore(
+            "alice", 4.2,
+            [new NoteScore(0.12345, 0.98765, 0.5), null],
+            [0.33333, null],
+            [0.0, 125.0, 250.0, 375.5],
+            [0.01f, 0.5f, 0.02f, 1f]);
+
+        var view = ModelViews.View(score, "site model 1234");
+        var times = Convert.FromBase64String(view.ExpectedTimes);
+        var levels = Convert.FromBase64String(view.ExpectedLevels);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((view.Model, view.Style), Is.EqualTo(("site model 1234", "alice")));
+            Assert.That(view.Hit, Is.EqualTo(new double?[] { 0.123, null }));
+            Assert.That(view.Colour, Is.EqualTo(new double?[] { 0.988, null }));
+            Assert.That(view.Size, Is.EqualTo(new double?[] { 0.5, null }));
+            Assert.That(view.Rolls, Is.EqualTo(new double?[] { 0.333, null }));
+            Assert.That(Enumerable.Range(0, times.Length / 4).Select(i => BitConverter.ToSingle(times, i * 4)), Is.EqualTo(new[] { 125f, 250f, 375.5f }),
+                "ticks under 2% are left out");
+            Assert.That(levels, Is.EqualTo(new byte[] { 128, 5, 255 }));
         });
     }
 

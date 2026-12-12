@@ -280,6 +280,8 @@ button.link { background: none; border: 0; padding: 0; margin: 0; color: var(--a
 .mapbox li { margin: .2rem 0; }
 .mapbox li.info { color: var(--muted); }
 .mapbox li.warn { color: var(--warn); }
+.mapbox .moments p { margin: .4rem 0 0; color: var(--muted); }
+.mapbox .moments .chip { margin: .15rem 0; font-size: .8rem; }
 
 /* analyses kept in this browser */
 .recent { margin: .6rem 0 .4rem; }

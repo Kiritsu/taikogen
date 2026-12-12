@@ -140,6 +140,7 @@ public sealed record AnalysisOnset(double TimeMs, double Strength, double Snappe
 /// <param name="Timing">Its uninherited timing points, in order.</param>
 /// <param name="Notes">Its hits, in order.</param>
 /// <param name="Rolls">Its drum rolls and swells, in order.</param>
+/// <param name="Model">What the PC's model thinks of its notes (older agents, or one that couldn't read it: null).</param>
 public sealed record AnalysisMap(
     int Index,
     string? Problem,
@@ -151,10 +152,48 @@ public sealed record AnalysisMap(
     double StarRating,
     IReadOnlyList<AnalysisSegment> Timing,
     IReadOnlyList<AnalysisNote> Notes,
-    IReadOnlyList<AnalysisRoll> Rolls);
+    IReadOnlyList<AnalysisRoll> Rolls,
+    AnalysisModelView? Model = null);
 
 /// <summary>A hit of a beatmap: a don, or a kat; big ones are hit with both hands.</summary>
 public sealed record AnalysisNote(double TimeMs, bool Kat, bool Big);
 
 /// <summary>A drum roll (big or not) or a swell of a beatmap.</summary>
 public sealed record AnalysisRoll(double StartMs, double EndMs, bool Swell, bool Big);
+
+/// <summary>
+/// What the PC's model thinks of a map, note by note: it reads the map tick by tick on the map's own timing, as it read
+/// the maps it learned from, and says how likely each note was there given the song and the map up to it (training's
+/// class weights divided out). A likely note is one the model would have placed; an unlikely one, something it doesn't
+/// hear or doesn't expect.
+/// </summary>
+/// <param name="Model">The model, as the agent names it.</param>
+/// <param name="Style">The mapper whose learned style read the map (its creator), or null for the generic style.</param>
+/// <param name="Hit">
+/// Per note, in the order of <see cref="AnalysisMap.Notes"/>: how likely a note (a don or a kat, small or big) was on its
+/// tick; null for a note off the map's grid.
+/// </param>
+/// <param name="Colour">Per note: given a note there, how likely its colour.</param>
+/// <param name="Size">Per note: given a note of its colour there, how likely its size (small, or big).</param>
+/// <param name="Rolls">
+/// Per roll, in the order of <see cref="AnalysisMap.Rolls"/>: how likely a roll of its kind (a drum roll, or a swell)
+/// was to start there; null for one too short to play, or a model without rolls.
+/// </param>
+/// <param name="ExpectedTimes">
+/// The ticks where the model put at least <see cref="ExpectedFloor"/> on a note, the map's or not: their times in ms,
+/// float32 little-endian, base64.
+/// </param>
+/// <param name="ExpectedLevels">How likely a note was on each of those ticks, one byte each (255 = certain), base64.</param>
+public sealed record AnalysisModelView(
+    string Model,
+    string? Style,
+    IReadOnlyList<double?> Hit,
+    IReadOnlyList<double?> Colour,
+    IReadOnlyList<double?> Size,
+    IReadOnlyList<double?> Rolls,
+    string ExpectedTimes,
+    string ExpectedLevels)
+{
+    /// <summary>The least likelihood of a note at which a tick is in <see cref="ExpectedTimes"/>.</summary>
+    public const double ExpectedFloor = 0.02;
+}

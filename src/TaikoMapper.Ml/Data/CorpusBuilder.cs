@@ -6,6 +6,7 @@ using TaikoMapper.Audio.Onsets;
 using TaikoMapper.Beatmap.Conversion;
 using TaikoMapper.Beatmap.Difficulty;
 using TaikoMapper.Beatmap.IO;
+using TaikoMapper.Domain.Chart;
 using TaikoMapper.Domain.Rhythm;
 using TaikoMapper.Ml.Representation;
 
@@ -104,14 +105,27 @@ public sealed class CorpusBuilder(int ticksPerBeat = MapTokenizer.DefaultTicksPe
 
     /// <summary>Decode → onset envelope (FFT). Timing-independent, so it's cached per audio file. Peak-picking
     /// is tempo-aware and therefore done per difficulty in <see cref="BuildExample"/>.</summary>
-    private static SharedAudio AnalyzeAudio(string audioPath)
-    {
-        var audio = AudioDecoder.Decode(audioPath);
-        var envelope = new SpectralFluxAnalyzer().Analyze(audio);
-        return new SharedAudio(envelope);
-    }
+    private static SharedAudio AnalyzeAudio(string audioPath) => new(Envelope(AudioDecoder.Decode(audioPath)));
+
+    /// <summary>The onset envelope training reads a song's features from (FFT; timing-independent).</summary>
+    internal static OnsetEnvelope Envelope(MonoAudio audio) => new SpectralFluxAnalyzer().Analyze(audio);
 
     private TrainingExample BuildExample(IBeatmap beatmap, SharedAudio shared)
+    {
+        var encoded = Encode(beatmap, shared.Envelope, _tokenizer, _features);
+        var primary = encoded.Chart.Segments[0];
+        return new TrainingExample(
+            encoded.Map.AuthorId, ticksPerBeat, primary.Bpm, primary.StartMs, encoded.Stars,
+            MapFeatureExtractor.FeatureNames, encoded.Map.Tokens, encoded.Features);
+    }
+
+    /// <summary>
+    /// A map as training sees it: its chart, its official star rating, its tokens on its own timing's grid, and the
+    /// features of the song on that grid, conditioned on its star rating. <see cref="Evaluation.MapScorer"/> reads human
+    /// maps through the same steps, so what the model is asked about there is what it learned from.
+    /// </summary>
+    internal static (TaikoChart Chart, double Stars, TokenizedMap Map, float[][] Features) Encode(
+        IBeatmap beatmap, OnsetEnvelope envelope, MapTokenizer tokenizer, MapFeatureExtractor features)
     {
         var author = beatmap.Metadata.Author.Username;
         if (string.IsNullOrWhiteSpace(author))
@@ -122,15 +136,10 @@ public sealed class CorpusBuilder(int ticksPerBeat = MapTokenizer.DefaultTicksPe
 
         // Peak-pick (tempo-aware, so fast bursts survive) and quantize onto this difficulty's grid.
         // Same analysis the generator uses, so training features match inference features.
-        var onsets = new OnsetPeakPicker().Pick(shared.Envelope, chart.Segments[0].Bpm);
+        var onsets = new OnsetPeakPicker().Pick(envelope, chart.Segments[0].Bpm);
         var grid = new RhythmQuantizer(BeatDivisors.Extended).Quantize(chart.Segments, onsets);
-        var tokenized = _tokenizer.Encode(chart, author);
-        var featureRows = _features.Extract(tokenized.Grid(), grid.Onsets, shared.Envelope, stars);
-
-        var primary = chart.Segments[0];
-        return new TrainingExample(
-            author, ticksPerBeat, primary.Bpm, primary.StartMs, stars,
-            MapFeatureExtractor.FeatureNames, tokenized.Tokens, featureRows);
+        var tokenized = tokenizer.Encode(chart, author);
+        return (chart, stars, tokenized, features.Extract(tokenized.Grid(), grid.Onsets, envelope, stars));
     }
 
     private static string Slug(string? text)

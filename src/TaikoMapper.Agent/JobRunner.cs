@@ -29,7 +29,9 @@ public sealed class JobRunner(HttpClient http, Action<string> log)
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     /// <param name="report">Sends a step to the site (in order).</param>
-    public async Task<AnalysisOutcome> AnalyzeAsync(AnalysisAssignment assignment, Action<JobProgress> report, CancellationToken cancellationToken)
+    /// <param name="model">The PC's model, to say what it thinks of the maps sent with the song; null says nothing.</param>
+    public async Task<AnalysisOutcome> AnalyzeAsync(
+        AnalysisAssignment assignment, Action<JobProgress> report, CancellationToken cancellationToken, LoadedModel? model = null)
     {
         ArgumentNullException.ThrowIfNull(assignment);
         if (JobLimits.Problem(assignment.Request) is { } problem)
@@ -52,7 +54,7 @@ public sealed class JobRunner(HttpClient http, Action<string> log)
             }
 
             report(new JobProgress(assignment.JobId, JobStage.Analyzing));
-            var analysis = await Task.Run(() => SongAnalyzer.Analyze(audioPath, assignment.Request, maps), cancellationToken);
+            var analysis = await Task.Run(() => SongAnalyzer.Analyze(audioPath, assignment.Request, maps, model), cancellationToken);
 
             report(new JobProgress(assignment.JobId, JobStage.Uploading));
             var reportPath = Path.Combine(folder, "analysis.json");

@@ -118,6 +118,12 @@ public sealed record Downloads(DownloadInfo? Agent);
 
 public sealed record DownloadInfo(long Bytes, DateTimeOffset Updated);
 
+/// <summary>
+/// The agent the site hands out, for agents to update themselves: <see cref="Sha256"/> (hex) of the file, which an
+/// agent compares with its own.
+/// </summary>
+public sealed record AgentRelease(string Sha256, long Bytes);
+
 /// <summary>What the site accepts, checked on both ends.</summary>
 public static class JobLimits
 {

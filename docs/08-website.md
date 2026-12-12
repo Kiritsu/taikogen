@@ -190,6 +190,15 @@ the site's data folder as `downloads/taikomapper-agent.exe`.
   `%LOCALAPPDATA%/TaikoMapper/models` when it changed, checks the download against that version and deletes older
   copies. It checks again before every job, so a retrained model put on the site is picked up without anyone doing
   anything. `--model path/to/model.dat` uses a local one instead (`--site-model` goes back).
+- **It updates itself** ([`AgentUpdate`](../src/TaikoMapper.Agent/AgentUpdate.cs)). The site gives paired PCs the
+  SHA-256 of the agent it hands out (`GET /api/agent/release`) and the file (`/api/agent/release/file`). The agent
+  compares it with its own file when it starts, and again each time it reconnects while idle (a deploy restarts the
+  site, so every connected agent reconnects then; jobs already waiting go first). When it differs, it downloads it
+  next to itself (`taikomapper-agent.exe.new`), checks it against that hash and hands over: the new one waits for the
+  old one to end, copies itself over it and starts it with the same options (not the used pairing code), in the same
+  window. A running agent's file is never moved: a single-file program keeps reading its own file after it starts.
+  The next start deletes the `.new` file. `--no-update` keeps an agent as it is; run from a build (`dotnet run`), it
+  never updates. Its version line shows the start of its hash, e.g. `0.2.0 (700a3659)`, on the page too.
 - **Finished mapsets open in osu!.** Each `.osz` is kept in `Downloads/TaikoMapper` (never overwriting: "(2)", "(3)"…)
   and opened with whatever opens `.osz` files — osu!lazer and osu!stable register themselves — which imports it.
   `--no-import` turns that off (remembered); the page's download still works either way.
@@ -230,10 +239,14 @@ should pass WebSockets through for the hubs (`/hubs/`).
 connected to the real hubs: a job goes from the page to the PC and its `.osz` back; another browser can't download it
 and an unknown PC can't fetch the song; pairing codes work once; forgetting a PC revokes its token; the password, the
 one-job limit, the accepted formats, job expiry and the stale-job rule; the model (and only its files) for paired PCs,
-and the agent download; an analysis from the page to the PC and its report back, kept apart from mapsets, refused
+the agent download, and the agent the site hands out (its hash, recomputed when it changes, and the file) for paired
+PCs only; an analysis from the page to the PC and its report back, kept apart from mapsets, refused
 for an older agent and checked for timing set by hand; the maps sent with a song reach the PC (only its own), and too
 many, empty or too large ones, or maps for an agent that can't read them, are refused. [`TaikoMapper.Agent.Tests`](../tests/TaikoMapper.Agent.Tests)
 checks the model cache (downloaded once, replaced when retrained, refused when the download doesn't match its version),
+the self-update (nothing downloaded when the site hands out this agent or none, another one downloaded next to it and
+copied over it only once it has ended, a download that doesn't match refused, the same options without the used
+pairing code),
 that kept mapsets never overwrite each other, and the analysis report (a kick track's tempo and onsets, its signals'
 sizes, timing set by hand, how the onsets were picked — every one a peak over its bar — the waveform (silence, then
 each kick), how the timing was found (tempo windows when detected, drift with a BPM given, nothing with both), and

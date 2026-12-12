@@ -4,7 +4,7 @@ using TaikoMapper.Web.Agents;
 
 namespace TaikoMapper.Web.Files;
 
-/// <summary>The model for agents, and the agent for pages.</summary>
+/// <summary>The model for agents, the agent for pages, and the newest agent for older ones.</summary>
 public static class FileEndpoints
 {
     public static void MapFileEndpoints(this IEndpointRouteBuilder app)
@@ -25,5 +25,14 @@ public static class FileEndpoints
                     ? Results.File(downloads.AgentPath, "application/vnd.microsoft.portable-executable", DownloadStore.AgentFileName)
                     : Results.NotFound())
             .RequireAuthorization(BrowserAccess.Policy);
+
+        // Agents update themselves from these: what the site hands out, and the file.
+        app.MapGet(Protocol.Routes.Release, (DownloadStore downloads) =>
+                downloads.Release() is { } release ? Results.Ok(release) : Results.NotFound())
+            .RequireAuthorization(AgentToken.Policy);
+
+        app.MapGet(Protocol.Routes.ReleaseFile, (DownloadStore downloads) =>
+                File.Exists(downloads.AgentPath) ? Results.File(downloads.AgentPath, "application/octet-stream") : Results.NotFound())
+            .RequireAuthorization(AgentToken.Policy);
     }
 }

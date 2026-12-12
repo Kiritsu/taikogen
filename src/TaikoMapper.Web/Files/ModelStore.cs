@@ -50,10 +50,16 @@ public sealed class ModelStore(IOptions<StorageOptions> storage)
     }
 }
 
-/// <summary>Programs the site hands out: the agent for Windows (<c>{data}/downloads/taikomapper-agent.exe</c>, copied there by whoever runs the site).</summary>
+/// <summary>
+/// Programs the site hands out: the agent for Windows (<c>{data}/downloads/taikomapper-agent.exe</c>, copied there by
+/// whoever runs the site). Agents compare its SHA-256, recomputed only when the file changes, with their own to update.
+/// </summary>
 public sealed class DownloadStore(IOptions<StorageOptions> storage)
 {
     public const string AgentFileName = "taikomapper-agent.exe";
+
+    private readonly Lock _gate = new();
+    private (string Stamp, AgentRelease Release)? _cached;
 
     public string AgentPath => Path.Combine(storage.Value.DataPath, "downloads", AgentFileName);
 
@@ -61,5 +67,25 @@ public sealed class DownloadStore(IOptions<StorageOptions> storage)
     {
         var agent = new FileInfo(AgentPath);
         return new Downloads(agent.Exists ? new DownloadInfo(agent.Length, agent.LastWriteTimeUtc) : null);
+    }
+
+    /// <summary>The agent the site hands out and its SHA-256, or null when it hosts none.</summary>
+    public AgentRelease? Release()
+    {
+        var agent = new FileInfo(AgentPath);
+        if (!agent.Exists)
+            return null;
+
+        var stamp = $"{agent.Length}:{agent.LastWriteTimeUtc.Ticks}";
+        lock (_gate)
+        {
+            if (_cached is { } cached && cached.Stamp == stamp)
+                return cached.Release;
+
+            using var stream = agent.OpenRead();
+            var release = new AgentRelease(Convert.ToHexStringLower(SHA256.HashData(stream)), agent.Length);
+            _cached = (stamp, release);
+            return release;
+        }
     }
 }

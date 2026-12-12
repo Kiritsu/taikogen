@@ -16,10 +16,13 @@ using TaikoMapper.Remote;
 // Pairs with the website once, remembers it, then stays connected, runs the jobs sent from it and opens each
 // finished mapset in osu!.
 
-// Started by a double-click, the console window closes with the program: keep it open to show how it ended.
-var ownWindow = ConsoleWindow.IsOwn();
-var exitCode = await RunAgentAsync(args);
-if (ownWindow)
+// Started by a double-click, the console window closes with the program: keep it open to show how it ended. An agent
+// started by an update shares the window with the one it replaces until that one ends: it's told whose window it was.
+var ownWindow = ConsoleWindow.IsOwn() || args.Contains(AgentOptions.OwnWindow);
+var (exitCode, replaced) = args is [AgentUpdate.ReplaceOption, var target, var oldProcess, .. var rest]
+    ? FinishUpdate(target, oldProcess, rest)
+    : await RunAgentAsync(args, ownWindow);
+if (ownWindow && !replaced)
 {
     Console.WriteLine();
     Console.Write("Press Enter to close this window.");
@@ -27,7 +30,26 @@ if (ownWindow)
 }
 return exitCode;
 
-static async Task<int> RunAgentAsync(string[] args)
+// The downloaded agent, started by the one it updates: once that one has ended, takes its place and starts it there.
+static (int ExitCode, bool Replaced) FinishUpdate(string target, string oldProcess, string[] args)
+{
+    try
+    {
+        if (!int.TryParse(oldProcess, System.Globalization.CultureInfo.InvariantCulture, out var oldProcessId))
+            throw new ArgumentException($"'{oldProcess}' isn't a process.");
+        AgentUpdate.Replace(Environment.ProcessPath!, target, oldProcessId, TimeSpan.FromSeconds(30));
+        AgentUpdate.Start(target, args);
+        return (0, true);
+    }
+    catch (Exception ex) when (ex is not OutOfMemoryException)
+    {
+        Console.Error.WriteLine($"error: the update couldn't take the old agent's place ({ex.Message}): start the agent again.");
+        return (1, false);
+    }
+}
+
+// The exit code, and whether a newer agent took over (then it owns the window).
+static async Task<(int ExitCode, bool Replaced)> RunAgentAsync(string[] args, bool ownWindow)
 {
     var options = AgentOptions.Parse(args);
     if (options is null)
@@ -45,13 +67,20 @@ static async Task<int> RunAgentAsync(string[] args)
               --site-model     go back to the website's model (the default)
               --no-import      don't open finished mapsets in osu! (they're still kept in Downloads\TaikoMapper)
               --import         open them again (the default)
+              --no-update      keep this agent as it is (by default it updates itself from the website)
             """);
-        return 1;
+        return (1, false);
     }
 
     var settingsPath = AgentSettings.DefaultPath;
     var name = options.Name ?? Environment.MachineName;
     var version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.0.0";
+    // The published agent is told apart by its file's hash: it's what the site compares to hand out a newer one.
+    if (AgentUpdate.PublishedPath is { } published)
+    {
+        AgentUpdate.CleanUp(published);
+        version += $" ({AgentUpdate.HashOf(published)[..8]})";
+    }
     Console.WriteLine($"TaikoMapper agent {version}");
 
     try
@@ -77,13 +106,50 @@ static async Task<int> RunAgentAsync(string[] args)
         await EnsurePairedAsync(settings, http, name, settingsPath);
         settings.Save(settingsPath);
 
-        return await ServeAsync(settings, http, name, version);
+        var update = AgentUpdate.PublishedPath is { } exe && !options.NoUpdate ? new AgentUpdate(http, exe) : null;
+        var restart = AgentUpdate.RestartArguments(args, ownWindow);
+        // An older agent updates before doing anything; a running one when the site restarts (a deploy) and it's idle.
+        if (update is not null && await UpdateAsync(update, CancellationToken.None) is { } staged && HandOver(update, staged, restart))
+            return (0, true);
+
+        return await ServeAsync(settings, http, name, version, update, restart);
     }
     catch (Exception ex)
     {
         // Whatever went wrong, say it: a double-clicked window must not vanish without the reason.
         Console.Error.WriteLine($"error: {ex.Message}");
-        return 1;
+        return (1, false);
+    }
+}
+
+// The site's agent, downloaded next to this one, when it isn't this one; null when it is, or when updating failed
+// (said, and this one carries on).
+static async Task<string?> UpdateAsync(AgentUpdate update, CancellationToken stop)
+{
+    try
+    {
+        return await update.DownloadAsync(Console.WriteLine, stop);
+    }
+    catch (Exception ex) when (!stop.IsCancellationRequested && ex is not OutOfMemoryException)
+    {
+        Console.WriteLine($"Couldn't update the agent ({ex.Message}); carrying on with this one.");
+        return null;
+    }
+}
+
+// Starts the downloaded agent to take this one's place (this one then ends); false (said) when it couldn't.
+static bool HandOver(AgentUpdate update, string staged, IReadOnlyList<string> restart)
+{
+    try
+    {
+        update.HandOver(staged, restart);
+        Console.WriteLine("Updating: the new agent carries on in this window.");
+        return true;
+    }
+    catch (Exception ex) when (ex is not OutOfMemoryException)
+    {
+        Console.WriteLine($"Couldn't update the agent ({ex.Message}); carrying on with this one.");
+        return false;
     }
 }
 
@@ -199,7 +265,10 @@ static async Task<LoadedModel> LoadModelAsync(AgentSettings settings, HttpClient
     return new LoadedModel(path, label, StyleModelIo.LoadConfig(path), StyleModelRuntime.Load(path));
 }
 
-static async Task<int> ServeAsync(AgentSettings settings, HttpClient http, string name, string version)
+// The exit code, and whether a newer agent took over (update: null when this one doesn't update itself; restart: the
+// options to start the newer one with).
+static async Task<(int ExitCode, bool HandedOver)> ServeAsync(
+    AgentSettings settings, HttpClient http, string name, string version, AgentUpdate? update, IReadOnlyList<string> restart)
 {
     using var stop = new CancellationTokenSource();
     Console.CancelKeyPress += (_, e) =>
@@ -218,9 +287,13 @@ static async Task<int> ServeAsync(AgentSettings settings, HttpClient http, strin
         .AddJsonProtocol(o => o.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter()))
         .Build();
 
-    // Mapsets (JobAssignment) and analyses (AnalysisAssignment), one at a time in the order they came.
+    // Mapsets (JobAssignment) and analyses (AnalysisAssignment), one at a time in the order they came, and checks for
+    // a newer agent (updateCheck), done once the jobs before them are.
     var jobs = Channel.CreateUnbounded<object>();
+    var updateCheck = new object();
     string? running = null;
+    string? staged = null;
+    var handedOver = false;
 
     hub.On<JobAssignment>(Protocol.ToAgent.Assign, assignment => jobs.Writer.TryWrite(assignment));
     hub.On<AnalysisAssignment>(Protocol.ToAgent.Analyze, assignment => jobs.Writer.TryWrite(assignment));
@@ -233,12 +306,16 @@ static async Task<int> ServeAsync(AgentSettings settings, HttpClient http, strin
     {
         Console.WriteLine("Reconnected.");
         await hub.InvokeAsync(Protocol.FromAgent.Hello, Info(), running);
+        // The website restarted, maybe with a newer agent (a deploy restarts it).
+        if (update is not null)
+            jobs.Writer.TryWrite(updateCheck);
     };
     // Reconnection only gives up when the website no longer knows this PC (RetryForever).
     var forgotten = false;
     hub.Closed += error =>
     {
-        if (!stop.IsCancellationRequested)
+        // Ctrl+C, or a newer agent taking over: this one let go of the website itself.
+        if (!stop.IsCancellationRequested && !handedOver)
         {
             forgotten = true;
             Console.Error.WriteLine(error is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized }
@@ -250,7 +327,7 @@ static async Task<int> ServeAsync(AgentSettings settings, HttpClient http, strin
     };
 
     if (!await ConnectAsync(hub, stop.Token))
-        return 1;
+        return (1, false);
     await hub.InvokeAsync(Protocol.FromAgent.Hello, Info(), (string?)null, stop.Token);
     Console.WriteLine($"Connected to {settings.Server} as \"{name}\". Generate from the website; this window does the work (Ctrl+C to stop).");
 
@@ -259,6 +336,25 @@ static async Task<int> ServeAsync(AgentSettings settings, HttpClient http, strin
     {
         await foreach (var work in jobs.Reader.ReadAllAsync(stop.Token))
         {
+            if (ReferenceEquals(work, updateCheck))
+            {
+                // Only while idle: with jobs waiting (or come during the download), it's done again after them.
+                if (jobs.Reader.Count == 0)
+                    staged ??= await UpdateAsync(update!, stop.Token);
+                if (jobs.Reader.Count > 0)
+                {
+                    jobs.Writer.TryWrite(updateCheck);
+                    continue;
+                }
+                if (staged is not null && HandOver(update!, staged, restart))
+                {
+                    handedOver = true;
+                    break;
+                }
+                staged = null;
+                continue;
+            }
+
             if (work is AnalysisAssignment analysis)
             {
                 running = analysis.JobId;
@@ -325,8 +421,10 @@ static async Task<int> ServeAsync(AgentSettings settings, HttpClient http, strin
     }
 
     await hub.DisposeAsync();
+    if (handedOver)
+        return (0, true);
     Console.WriteLine("Stopped.");
-    return forgotten ? 1 : 0;
+    return (forgotten ? 1 : 0, false);
 }
 
 // An analysis for the website's analysis page: quick, and nothing is kept on this PC.
@@ -405,12 +503,16 @@ static async Task<string?> ReadProblemAsync(HttpResponseMessage response)
 }
 
 /// <summary>The command line: everything optional.</summary>
-internal sealed record AgentOptions(string? Server, string? Pair, string? Model, string? Name, bool SiteModel, bool? Import)
+internal sealed record AgentOptions(string? Server, string? Pair, string? Model, string? Name, bool SiteModel, bool? Import, bool NoUpdate)
 {
+    /// <summary>Given by an update to the agent it starts: the window was the old agent's own (not for people).</summary>
+    public const string OwnWindow = "--own-window";
+
     public static AgentOptions? Parse(string[] args)
     {
         string? server = null, pair = null, model = null, name = null;
         var siteModel = false;
+        var noUpdate = false;
         bool? import = null;
         for (var i = 0; i < args.Length; i++)
         {
@@ -419,6 +521,8 @@ internal sealed record AgentOptions(string? Server, string? Pair, string? Model,
                 case "--site-model": siteModel = true; continue;
                 case "--import": import = true; continue;
                 case "--no-import": import = false; continue;
+                case "--no-update": noUpdate = true; continue;
+                case OwnWindow: continue;
             }
 
             if (i + 1 >= args.Length)
@@ -432,7 +536,7 @@ internal sealed record AgentOptions(string? Server, string? Pair, string? Model,
                 default: return null;
             }
         }
-        return new AgentOptions(server, pair, model, name, siteModel, import);
+        return new AgentOptions(server, pair, model, name, siteModel, import, noUpdate);
     }
 }
 

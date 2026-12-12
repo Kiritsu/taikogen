@@ -105,5 +105,11 @@ public static class Protocol
 
         /// <summary>GET (page): the agent for Windows, when the site hosts it.</summary>
         public const string AgentDownload = "/download/agent";
+
+        /// <summary>GET (agent): the agent the site hands out, as <see cref="AgentRelease"/> (404 when it hosts none).</summary>
+        public const string Release = "/api/agent/release";
+
+        /// <summary>GET (agent): that agent's file, for an older agent to replace itself with.</summary>
+        public const string ReleaseFile = "/api/agent/release/file";
     }
 }

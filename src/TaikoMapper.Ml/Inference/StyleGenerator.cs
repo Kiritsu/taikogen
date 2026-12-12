@@ -25,7 +25,8 @@ namespace TaikoMapper.Ml.Inference;
 /// targets on fast songs), a second search thins that easiest output (<see cref="NoteThinner"/>) instead.
 /// Every attempt has its streams cut to what a human map of the target rating plays (<see cref="StreamBreaker"/>),
 /// where the model itself expected rests as it decoded, before it is rated, so the search makes up for the removed
-/// notes.
+/// notes. Asked for more or fewer quarter-beat bursts (<see cref="GenerationOptions.Bursts"/>), every attempt first has
+/// them added or removed where the model found them likeliest (<see cref="BurstFiller"/>).
 /// A mapset's difficulties all reuse the one audio analysis, so they share the same timing.
 /// </remarks>
 public sealed class StyleGenerator
@@ -77,6 +78,8 @@ public sealed class StyleGenerator
             throw new InvalidDataException($"The model takes {model.FeatureCount} features but its config says {config.FeatureCount}.");
 
         options ??= new GenerationOptions();
+        if (!double.IsFinite(options.Bursts) || options.Bursts is < -1 or > 1)
+            throw new ArgumentException("Bursts must be between −1 (fewer) and 1 (more); 0 is as the model.", nameof(options));
         var names = TaikoDifficultyNames.Resolve(difficulties);
         var count = difficulties.Count;
 
@@ -87,6 +90,7 @@ public sealed class StyleGenerator
         var decoder = model.CreateDecoder(authorId < 0 ? model.GenericStyleVector() : model.StyleVector(authorId));
         var transitions = TaikoTokens.Transitions(model.Vocab); // rolls stay well-formed; null for hits-only models
         var unsharpened = TaikoTokens.Unsharpened(model.Vocab); // drum-roll starts and swells, untouched by the temperature
+        var quarterOffBeats = song.IsEmpty || options.Bursts == 0 ? null : QuarterOffBeats(song);
         var authorName = authorId < 0
             ? "generic"
             : config.Authors.FirstOrDefault(kv => kv.Value == authorId).Key ?? "model";
@@ -107,7 +111,7 @@ public sealed class StyleGenerator
                     ? null
                     : TaikoTokens.UnsharpenedWeights(model.Vocab, config.FillerWeight, rates.DrumRoll, rates.Swell);
                 var scales = TaikoTokens.SharpenedScales(model.Vocab, rates.Finisher);
-                decoded[(conditioning, rates)] = decode = DecodeTokens(song, decoder, transitions, unsharpened, weights, scales, conditioning, options);
+                decoded[(conditioning, rates)] = decode = DecodeTokens(song, decoder, transitions, unsharpened, weights, scales, quarterOffBeats, conditioning, options);
             }
             var tokens = decode.Tokens;
 
@@ -318,7 +322,7 @@ public sealed class StyleGenerator
     /// </summary>
     private (TaikoToken[] Tokens, float[] RestProbability) DecodeTokens(
         SongAnalysis song, StyleDecoder decoder, bool[]? transitions, bool[]? unsharpened, float[]? unsharpenedWeights,
-        float[]? sharpenedScales, double conditioning, GenerationOptions options)
+        float[]? sharpenedScales, bool[]? quarterOffBeats, double conditioning, GenerationOptions options)
     {
         if (options.Dynamics == 0.0)
             MapFeatureExtractor.SetDifficulty(song.Features, conditioning);
@@ -328,12 +332,29 @@ public sealed class StyleGenerator
 
         // Swells only over calm audio (SwellMask); a hits-only model has none to place.
         var rest = new float[song.Features.Length];
+        var vocab = transitions is null ? TaikoTokens.HitsOnly : TaikoTokens.Count;
+        var probabilities = quarterOffBeats is null ? null : new float[song.Features.Length * vocab];
         var ids = decoder.Decode(song.Features, options.Temperature, options.Seed, transitions, unsharpened, unsharpenedWeights,
-            transitions is null ? null : song.SwellMask, rest, sharpenedScales);
+            transitions is null ? null : song.SwellMask, rest, sharpenedScales, probabilities);
         var tokens = new TaikoToken[ids.Length];
         for (var t = 0; t < ids.Length; t++)
             tokens[t] = (TaikoToken)ids[t];
+        if (quarterOffBeats is not null)
+            tokens = BurstFiller.Apply(_guard.Apply(tokens, song.TickTimesMs), quarterOffBeats, song.TicksPerBeat / 4, probabilities, vocab, options.Bursts);
         return (_guard.Apply(tokens, song.TickTimesMs), rest);
+    }
+
+    /// <summary>Per tick, whether it is a quarter beat off the song's half-beat grid.</summary>
+    private static bool[] QuarterOffBeats(SongAnalysis song)
+    {
+        var quarter = song.TicksPerBeat / 4;
+        var offBeats = new bool[song.TickTimesMs.Length];
+        for (var t = 0; t < offBeats.Length; t++)
+        {
+            var inBeat = song.TokenGrid.LocalTickOf(t) % song.TicksPerBeat;
+            offBeats[t] = quarter > 0 && inBeat % quarter == 0 && inBeat % (2 * quarter) != 0;
+        }
+        return offBeats;
     }
 
     private static TaikoChart ToChart(SongAnalysis song, string authorName, TaikoToken[] tokens)

@@ -206,6 +206,7 @@
             // The site takes a 32-bit integer seed: round and clamp whatever was typed.
             seed: Math.max(-2147483648, Math.min(2147483647, Math.round(Number($('seed').value) || 0))),
             temperature: Number($('temperature').value) || 0.8,
+            bursts: Number($('bursts').value) || 0,
         };
         if (link)
             request.songUrl = link;

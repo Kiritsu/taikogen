@@ -134,10 +134,15 @@ public sealed class StyleDecoder
     /// temperature and before renormalizing, so a token's rate there can be set apart from its sharpening. The
     /// <paramref name="unsharpened"/> draw is left alone. Null multiplies nothing.
     /// </param>
+    /// <param name="probabilities">
+    /// Optional output ([features.Count × Vocab], row-major): per tick, the model's own probability of each token, before
+    /// the temperature, the masks and the weights (<paramref name="restProbability"/> is its first column).
+    /// </param>
     public int[] Decode(
         IReadOnlyList<float[]> features, double temperature, int seed,
         bool[]? allowed = null, bool[]? unsharpened = null, float[]? weights = null,
-        IReadOnlyList<bool[]?>? allowedAt = null, float[]? restProbability = null, float[]? scales = null)
+        IReadOnlyList<bool[]?>? allowedAt = null, float[]? restProbability = null, float[]? scales = null,
+        float[]? probabilities = null)
     {
         ArgumentNullException.ThrowIfNull(features);
         var vocab = _runtime.Vocab;
@@ -153,6 +158,8 @@ public sealed class StyleDecoder
             throw new ArgumentException($"Expected room for one probability per tick ({features.Count}).", nameof(restProbability));
         if (scales is not null && (scales.Length != vocab || scales.Any(s => !(s > 0) || !float.IsFinite(s))))
             throw new ArgumentException($"Expected one positive scale per token ({vocab}).", nameof(scales));
+        if (probabilities is not null && probabilities.Length != features.Count * vocab)
+            throw new ArgumentException($"Expected room for {features.Count} × {vocab} probabilities.", nameof(probabilities));
         Reset();
 
         Span<float> logWeights = stackalloc float[vocab];
@@ -174,10 +181,13 @@ public sealed class StyleDecoder
         for (var t = 0; t < tokens.Length; t++)
         {
             Step(features[t], previous, logits);
-            if (restProbability is not null)
+            if (restProbability is not null || probabilities is not null)
             {
                 Softmax(logits, 1f, probs);
-                restProbability[t] = probs[0];
+                if (restProbability is not null)
+                    restProbability[t] = probs[0];
+                if (probabilities is not null)
+                    probs.CopyTo(probabilities.AsSpan(t * vocab, vocab));
             }
             if (allowed is not null)
                 Mask(logits, allowed.AsSpan(previous * vocab, vocab));

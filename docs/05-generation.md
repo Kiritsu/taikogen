@@ -242,6 +242,43 @@ The search makes up for the removed notes with more elsewhere. On 32 songs × 2.
 
 `GenerationOptions.BreakStreams` turns it off.
 
+**Bursts: more or fewer.** How bursty a map is, is a matter of taste: some mappers play a busy song in quarter-beat
+bursts, others in half beats. At Oni, Hivie's map of Kobaryo's "Tool-Assisted Speedcore (TQBF Frame Advance RMX)" has
+34% of its gaps at a quarter beat; the generic style's, 21% (mean of six seeds). `--bursts` (`GenerationOptions.Bursts`,
+the site's **Bursts** setting) moves that, using what the model itself found likely as it decoded
+([`BurstFiller`](../src/TaikoMapper.Ml/Inference/BurstFiller.cs), from the decoder's per-tick probabilities):
+
+- **more** (0 to 1): an empty quarter off-beat between two notes half a beat apart may take a note, turning "x · x"
+  into a three-note burst. Of those off-beats, the given share where the model gave a rest the least chance get the
+  hit (don or kat) it found likelier there;
+- **fewer** (0 to −1): a note on a quarter off-beat between two notes a quarter beat away may go. Of those notes, the
+  given share where the model gave a rest the most chance are removed; finishers stay.
+
+It runs on every attempt before the streams are cut, so the search still hits the target, with fewer notes
+elsewhere. At the star ratings of 21 human maps of 4–6★ (40 corpus sets, generic style):
+
+| `--bursts` | notes in 1/4 runs of 3+ | 1/4 runs of 5+ per map | mean star error |
+|---|---|---|---|
+| −1 | 11% | 6.7 | 0.35 |
+| −0.75 | 26% | 17.0 | 0.17 |
+| −0.5 | 36% | 26.6 | 0.19 |
+| 0 (the model) | 53–57% | 47.2–54.8 | 0.16 |
+| 0.3 | 62% | 61.4 | 0.21 |
+| 0.6 | 70% | 72.1 | 0.27 |
+| human maps | 51% | 31.3 | — |
+
+(Each row is a mean over the same 21 maps, but the seeds differed between runs, which moves a row by about 4 points:
+the model's own row is from two runs.) Finishers rise a little, as the search lowers the conditioning and the model
+plays like an easier map: 4.5% of notes at 0, 6.2% at 0.3, 6.5% at 0.6 (human maps: 4.9%); on the Kobaryo Oni, 7% →
+12% → 14% (Hivie's: 1.9%).
+
+On the Kobaryo Oni, 0.3 gave 28–31% quarter-beat gaps on each of six seeds (0: 16–32%) and 42 runs of 5+ instead of
+16; 0.6 gave 42%. The site offers fewer (−0.6), the model's own (0), more (0.3) and many more (0.6).
+
+Making a note a quarter beat after the last one likelier *while* decoding was tried first. Over the corpus it moved the
+share (44% at ¼× the odds, 61% at 4×), but on one song the seed mattered more than the setting: each decode settles
+into a sparse texture or a bursty one, and the bias only changed which.
+
 ## 5.5 Writing the mapset
 
 Each difficulty's chart is handed to [`TaikoBeatmapBuilder`](../src/TaikoMapper.Beatmap/Conversion/TaikoBeatmapBuilder.cs),

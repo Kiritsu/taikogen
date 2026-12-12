@@ -1,7 +1,8 @@
 # 8. The website and the agent
 
 The website lets friends make mapsets without the command line: drop a song, fill in the metadata, list the
-difficulties, press **Generate**, download the `.osz`. It can also **analyse a song** (8.3): show its tempo, beat grid,
+difficulties, press **Generate**, download the `.osz`. Under **Style and randomness**: the mapper style, the seed, the
+temperature and **Bursts** (fewer, as the style maps them, more, many more; [§5.4](05-generation.md#54-hitting-the-target-difficulty)). It can also **analyse a song** (8.3): show its tempo, beat grid,
 onsets and spectrum on a timeline you can zoom and play along with. Neither runs on the website's server: they run on
 the person's own PC, in a small helper — the **agent** — that the site sends the job to.
 

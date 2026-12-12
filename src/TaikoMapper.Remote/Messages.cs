@@ -7,6 +7,8 @@ public sealed record DifficultySpec(string? Name, double Stars);
 /// <param name="Author">A mapper whose learned style to use; null for the generic style.</param>
 /// <param name="Bpm">The tempo the person set by hand, or null to detect it. Without an offset, the song's drift is still detected.</param>
 /// <param name="OffsetMs">Where the first beat is, in milliseconds from the start of the song, set by hand, or null to detect it. An offset pins a single timing section.</param>
+/// <param name="Bursts">More quarter-beat bursts than the model plays (above 0, up to 1) or fewer (below 0, down to −1);
+/// 0 plays the model's own.</param>
 /// <param name="SongUrl">A link to the song (a YouTube video) for the agent to fetch, instead of a song sent with the
 /// job; then an empty <see cref="Title"/> or <see cref="Artist"/> is taken from the video (<see cref="JobProgress.Title"/>).</param>
 public sealed record JobRequest(
@@ -21,7 +23,8 @@ public sealed record JobRequest(
     double Temperature = 0.8,
     double? Bpm = null,
     double? OffsetMs = null,
-    string? SongUrl = null);
+    string? SongUrl = null,
+    double Bursts = 0.0);
 
 /// <summary>
 /// A job handed to an agent. The song is downloaded from <see cref="Protocol.Routes.JobAudio"/> — or, for a job with a
@@ -203,6 +206,8 @@ public static class JobLimits
         }
         if (!double.IsFinite(request.Temperature) || request.Temperature is < 0.1 or > 2.0)
             return "The temperature must be between 0.1 and 2.";
+        if (!double.IsFinite(request.Bursts) || request.Bursts is < -1.0 or > 1.0)
+            return "Bursts must be between -1 and 1.";
         return TimingProblem(request.Bpm, request.OffsetMs);
     }
 

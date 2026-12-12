@@ -110,6 +110,21 @@ public class StoreTests
     public void Requests_are_checked(double stars, string problem) =>
         Assert.That(JobLimits.Problem(TestSite.Request with { Difficulties = [new DifficultySpec(null, stars)] }), Does.StartWith(problem));
 
+    [TestCase(-1.5, "Bursts")]
+    [TestCase(1.5, "Bursts")]
+    [TestCase(double.NaN, "Bursts")]
+    [TestCase(-1.0, null)]
+    [TestCase(0.6, null)]
+    public void The_bursts_setting_is_checked_in_a_request(double bursts, string? problem)
+    {
+        var found = JobLimits.Problem(TestSite.Request with { Bursts = bursts });
+
+        if (problem is null)
+            Assert.That(found, Is.Null);
+        else
+            Assert.That(found, Does.StartWith(problem));
+    }
+
     [TestCase(5.0, null, "The BPM")]
     [TestCase(1001.0, null, "The BPM")]
     [TestCase(null, 1e12, "The offset")]

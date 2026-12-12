@@ -15,6 +15,12 @@ namespace TaikoMapper.Ml.Inference;
 /// 0.307 at 0.35, against the human's 0.318, and followed the human's sections more closely (correlation 0.30 →
 /// 0.56), with star ratings as accurate.
 /// </param>
+/// <param name="Bursts">
+/// More quarter-beat bursts (above 0, up to 1) or fewer (below 0, down to −1) than the model plays: the share of the
+/// candidate quarter off-beats filled, or of the notes on them removed, where the model found them likeliest
+/// (<see cref="BurstFiller"/>). 0 leaves the model's own. The star search still hits the target, so more bursts come
+/// with fewer notes elsewhere.
+/// </param>
 /// <param name="BreakStreams">
 /// Whether runs of notes longer than a human map of the target rating plays are cut into shorter ones
 /// (<see cref="StreamBreaker"/>, <see cref="StreamLimits.For"/>).
@@ -27,4 +33,5 @@ public sealed record GenerationOptions(
     double Tolerance = 0.25,
     int MaxIterations = 6,
     double Dynamics = 0.35,
-    bool BreakStreams = true);
+    bool BreakStreams = true,
+    double Bursts = 0.0);

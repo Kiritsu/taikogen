@@ -151,6 +151,17 @@ public class MapsetGenerationTests
             new StyleGenerator(FakeRating).GenerateMapset(_audio, model, wrong, -1, [new(3.0)]));
     }
 
+    [TestCase(-1.5)]
+    [TestCase(1.01)]
+    [TestCase(double.NaN)]
+    public void Rejects_a_bursts_setting_out_of_range(double bursts)
+    {
+        var (model, config) = RandomModel(seed: 3);
+
+        Assert.Throws<ArgumentException>(() =>
+            new StyleGenerator(FakeRating).GenerateMapset(_audio, model, config, -1, [new(3.0)], new GenerationOptions(Bursts: bursts)));
+    }
+
     [Test]
     public void Streams_are_no_longer_than_the_target_allows()
     {

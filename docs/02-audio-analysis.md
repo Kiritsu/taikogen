@@ -134,6 +134,34 @@ checked as a whole: one whose onsets line up at its neighbour's tempo at least 9
 merged into that neighbour.
 The result is conservative by design: constant-tempo songs stay one tempo.
 
+**Tempo ramps.** Some songs speed up or slow down gradually: speedcore intros, accelerating breakdowns. A ramp
+never gives three windows that agree, so the windows put it under one tempo. In Kobaryo's "Tool-Assisted Speedcore
+(TQBF Frame Advance RMX)", whose first 28 s go from 100 to 196 BPM, the first 24 s got 211 BPM and the intro played
+clunky. [`TempoRamps`](../src/TaikoMapper.Audio/Timing/TempoRamps.cs) follows such a region beat by beat:
+- **Which regions.** A region is *steady* when at least 60% of its windows are at its tempo, or an octave of it
+  (within 3%). A region that isn't, and whose windows trend one way (a rank correlation with time of 0.6 or more,
+  each window folded by octaves toward the one before), may be a ramp. Single-tempo songs are never touched.
+- **Tracking.** The tracker starts on a downbeat of a steady neighbour, a few seconds inside it. A dynamic programme
+  then follows the beats into the ramp. Each beat may be up to 3.5% longer or shorter than the one before, at a cost.
+  A path scores the onset function where its beats land, plus how much the music around each beat repeats at that
+  beat's length (the onset function's autocorrelation over ±2 s). This stops a path from wandering through beat
+  lengths the music doesn't have. It may run at the neighbour's beat, half of it or double it; dense music often
+  repeats at double the beat, and a ramp is easier to follow there. The beats are brought back to the neighbour's
+  level afterwards.
+- **Timing points.** The tracked beats are lightly smoothed. They become a timing point per bar, aligned with the
+  neighbour's downbeats, at the bar's mean beat length; or one per beat where a bar's length would miss a beat by
+  more than 5 ms. The ramp starts and ends where the tracked beats leave the steady grids, so those grids keep
+  their phase. A ramp between two steady regions is tracked through to the second one's grid.
+- **Kept only if better.** The ramp's beats must sit clearly higher on the (locally normalised) onset function than
+  the region's single tempo's beats did. The ramp must also change the tempo by at least 6% end to end, and never by
+  more than 8% from one timing point to the next.
+
+On the Kobaryo song this gives 39 timing points from 101.7 to 198.6 BPM, close to the mapper's 25 (100 to 196).
+91% of the map's intro beats are now on our grid, and the whole song's share went from 68% to 74%. On the 107 corpus
+sets whose maps have a ramp of 8 s or more, the share went from 53.1% to 55.0% (22 better, 3 worse). On the
+500-set `timing-eval` sample, 15 songs got ramps: two lost 6–7 points, the others kept or gained up to 38 points.
+The mean share went from 84.7% to 84.8%.
+
 How well all this works is measured, not guessed: `timing-eval` reports the share of a map's own beats,
 over the whole song, that land within 20 ms of the automatic grid.
 
@@ -141,7 +169,8 @@ Every decision can be looked at: given a [`TimingTrace`](../src/TaikoMapper.Audi
 (`RhythmAnalyzer.Analyze(…, trace)`), detection records the tempo windows (as found, median-filtered, snapped),
 the regions before and after merging, and for each region the tempo found, refined (with the phase slope and its
 windows) and used, where the beat fold put the beat, each half-beat vote (bands 1–4, the first onset, the section
-starts) and, for a BPM given by hand, the drift per window and the re-anchors. It only records: the timing is the
+starts), each tempo ramp tried (its span, tempos, gain and whether it was kept) and, for a BPM given by hand, the
+drift per window and the re-anchors. It only records: the timing is the
 same with or without one (tested on synthetic tracks and checked on corpus songs). The analysis page shows it
 ([docs/08](08-website.md), 8.3).
 

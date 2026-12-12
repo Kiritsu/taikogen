@@ -69,11 +69,13 @@ public sealed class TimingAnalyzer(
             throw new ArgumentOutOfRangeException(nameof(bpmPrior));
 
         var segments = new List<TimingSegment>();
-        var regions = DetectTempoRegions(odf, bpmPrior, trace);
+        var windows = new List<(int Start, int End, double Bpm)>();
+        var regions = DetectTempoRegions(odf, bpmPrior, trace, windows);
         // Fully-automatic: refine each region's BPM from its phase drift so the grid doesn't slide.
         for (var k = 0; k < regions.Count; k++)
             AnchorRegion(odf, regions[k].Start, regions[k].End, regions[k].Bpm, beatsPerMeasure, isFirst: k == 0, refine: true, segments, trace);
-        return segments;
+        // A region that is really a tempo ramp is followed beat by beat from a steady neighbour.
+        return TempoRamps.Follow(odf, regions, segments, windows, trace);
     }
 
     /// <summary>
@@ -233,7 +235,9 @@ public sealed class TimingAnalyzer(
     }
 
     /// <summary>Splits the song into tempo regions [startFrame, endFrame, bpm] by windowed tempo + change-point.</summary>
-    private IReadOnlyList<(int Start, int End, double Bpm)> DetectTempoRegions(OnsetEnvelope odf, double bpmPrior, TimingTrace? trace)
+    /// <param name="windows">Filled with the tempo windows: their frames and their own (raw) tempo.</param>
+    private IReadOnlyList<(int Start, int End, double Bpm)> DetectTempoRegions(
+        OnsetEnvelope odf, double bpmPrior, TimingTrace? trace, List<(int Start, int End, double Bpm)> windows)
     {
         var m = odf.Flux.Length;
         var frameRate = odf.FrameRate;
@@ -258,6 +262,7 @@ public sealed class TimingAnalyzer(
             Array.Copy(odf.Flux, s0, slice, 0, slice.Length);
             raw.Add(_tempo.Estimate(new OnsetEnvelope(slice, odf.SampleRate, odf.HopSize, odf.FrameSize)).Bpm);
             centers.Add(c);
+            windows.Add((s0, s1, raw[^1]));
         }
 
         // Windowed tempo on real music is jittery: dense sections make autocorrelation lock onto a simple

@@ -288,4 +288,72 @@ public class TimingAnalyzerTests
             Assert.That(region.OffsetMs, Is.EqualTo(segment.StartMs));
         });
     }
+
+    /// <summary>
+    /// Beats speeding up evenly from <paramref name="fromBpm"/> to <paramref name="toBpm"/> over
+    /// <paramref name="rampSeconds"/>, then steady at <paramref name="toBpm"/> to <paramref name="seconds"/>.
+    /// </summary>
+    private static (OnsetEnvelope Odf, List<double> BeatsMs) RampClickTrack(double fromBpm, double toBpm, double rampSeconds, double seconds)
+    {
+        var frameRate = (double)SampleRate / HopSize;
+        var flux = new double[(int)(seconds * frameRate)];
+        var beats = new List<double>();
+        for (var t = 0.2; t < seconds; t += 60.0 / (t < rampSeconds ? fromBpm + (toBpm - fromBpm) * t / rampSeconds : toBpm))
+        {
+            var f = (int)Math.Round(t * frameRate);
+            if (f >= flux.Length)
+                break;
+            flux[f] = 1.0;
+            beats.Add(f / frameRate * 1000.0);
+        }
+        return (new OnsetEnvelope(flux, SampleRate, HopSize, FrameSize), beats);
+    }
+
+    /// <summary>The share of <paramref name="beatsMs"/> within 20 ms of a beat of the timing point in force there.</summary>
+    private static double OnGrid(IReadOnlyList<TimingSegment> segments, IEnumerable<double> beatsMs)
+    {
+        var list = beatsMs.ToList();
+        return list.Count(t =>
+        {
+            var segment = segments.LastOrDefault(s => s.StartMs <= t + 1, segments[0]);
+            var r = ((t - segment.StartMs) % segment.BeatLengthMs + segment.BeatLengthMs) % segment.BeatLengthMs;
+            return Math.Min(r, segment.BeatLengthMs - r) <= 20;
+        }) / (double)list.Count;
+    }
+
+    [Test]
+    public void A_song_speeding_up_is_followed_beat_by_beat_into_its_steady_tempo()
+    {
+        // Like Kobaryo's "Tool-Assisted Speedcore (TQBF Frame Advance RMX)": 100 → 196 BPM over 28 s, then 196.
+        var (odf, beats) = RampClickTrack(fromBpm: 100, toBpm: 196, rampSeconds: 28, seconds: 90);
+        var trace = new TimingTrace();
+
+        var segments = new TimingAnalyzer().AnalyzeMultiTempo(odf, bpmPrior: 196.0, trace: trace);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(trace.Ramps.Any(r => r.Accepted), Is.True, "the ramp is followed");
+            Assert.That(segments.Count, Is.GreaterThan(10), "a timing point every bar or so through the ramp");
+            Assert.That(segments[0].Bpm, Is.EqualTo(100).Within(6), "it starts at the slow tempo, not double it");
+            Assert.That(segments[^1].Bpm, Is.EqualTo(196).Within(0.5), "and ends on the steady tempo");
+            Assert.That(segments.Select(s => s.StartMs), Is.Ordered.Ascending);
+            Assert.That(OnGrid(segments, beats.Where(b => b < 28_000)), Is.GreaterThanOrEqualTo(0.9), "the ramp's beats are on the grid");
+            Assert.That(OnGrid(segments, beats.Where(b => b >= 28_000)), Is.GreaterThanOrEqualTo(0.98), "so are the steady part's");
+        });
+    }
+
+    [Test]
+    public void A_sudden_tempo_change_is_not_taken_for_a_ramp()
+    {
+        var odf = TwoTempoClickTrack(frames: 6891, splitFrame: 3445, bpm1: 160.0, bpm2: 200.0);
+        var trace = new TimingTrace();
+
+        var segments = new TimingAnalyzer().AnalyzeMultiTempo(odf, bpmPrior: 180.0, trace: trace);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(segments, Has.Count.EqualTo(2));
+            Assert.That(trace.Ramps, Is.Empty, "both regions are steady: nothing to follow");
+        });
+    }
 }

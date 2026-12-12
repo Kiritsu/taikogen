@@ -16,6 +16,9 @@ public sealed class TimingTrace
 
     /// <summary>Each region timed, in order: one per tempo region (the whole song with a BPM given by hand).</summary>
     public List<RegionTrace> Regions { get; } = [];
+
+    /// <summary>Each tempo ramp tracked through a region, in the order tried, kept or not.</summary>
+    public List<RampTrace> Ramps { get; } = [];
 }
 
 /// <param name="RawBpm">The window's own tempo estimate.</param>
@@ -24,6 +27,12 @@ public sealed class TimingTrace
 public sealed record TempoWindowTrace(double CenterMs, double RawBpm, double SmoothedBpm, double SnappedBpm);
 
 public sealed record TempoRegionTrace(double StartMs, double EndMs, double Bpm);
+
+/// <param name="FromBpm">The ramp's first timing point's tempo; <paramref name="ToBpm"/> its last's.</param>
+/// <param name="Gain">How much higher its beats sit on the onset function than the region's single tempo's (z).</param>
+/// <param name="Change">Its tempo change end to end (log ratio).</param>
+/// <param name="Accepted">It passed the tests; it was used unless a better ramp took the same region.</param>
+public sealed record RampTrace(double FromMs, double ToMs, double FromBpm, double ToBpm, double Gain, double Change, bool Accepted);
 
 /// <param name="PhaseMs">The window's beat phase (where its beats fold strongest, half a beat shift included).</param>
 /// <param name="DriftMs">The tracked (smoothed) phase against the last anchor's.</param>

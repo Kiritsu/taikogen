@@ -33,6 +33,9 @@ public static class Protocol
 
         /// <summary>Reads beatmaps sent with a song to analyse (<see cref="AnalysisAssignment.Maps"/>) and reports them (<see cref="AnalysisReport.Maps"/>).</summary>
         public const string Maps = "maps";
+
+        /// <summary>Fetches the song from a link (<see cref="JobRequest.SongUrl"/>) and names it (<see cref="JobProgress.Title"/>).</summary>
+        public const string Links = "links";
     }
 
     /// <summary>Hub methods the agent calls on the site.</summary>

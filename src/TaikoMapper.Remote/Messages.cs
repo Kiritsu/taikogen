@@ -7,6 +7,8 @@ public sealed record DifficultySpec(string? Name, double Stars);
 /// <param name="Author">A mapper whose learned style to use; null for the generic style.</param>
 /// <param name="Bpm">The tempo the person set by hand, or null to detect it. Without an offset, the song's drift is still detected.</param>
 /// <param name="OffsetMs">Where the first beat is, in milliseconds from the start of the song, set by hand, or null to detect it. An offset pins a single timing section.</param>
+/// <param name="SongUrl">A link to the song (a YouTube video) for the agent to fetch, instead of a song sent with the
+/// job; then an empty <see cref="Title"/> or <see cref="Artist"/> is taken from the video (<see cref="JobProgress.Title"/>).</param>
 public sealed record JobRequest(
     string Title,
     string Artist,
@@ -18,9 +20,13 @@ public sealed record JobRequest(
     int Seed = 0,
     double Temperature = 0.8,
     double? Bpm = null,
-    double? OffsetMs = null);
+    double? OffsetMs = null,
+    string? SongUrl = null);
 
-/// <summary>A job handed to an agent. The song is downloaded from <see cref="Protocol.Routes.JobAudio"/>.</summary>
+/// <summary>
+/// A job handed to an agent. The song is downloaded from <see cref="Protocol.Routes.JobAudio"/> — or, for a job with a
+/// <see cref="JobRequest.SongUrl"/>, fetched from that link by the agent (as an .mp3).
+/// </summary>
 /// <param name="AudioExtension">The song's extension (".mp3", ".ogg"…), so the agent can decode it.</param>
 public sealed record JobAssignment(string JobId, JobRequest Request, string AudioExtension);
 
@@ -82,6 +88,8 @@ public enum JobStage
 }
 
 /// <summary>A step of a running job. Difficulty fields are set for <see cref="JobStage.Attempt"/> and <see cref="JobStage.DifficultyDone"/>.</summary>
+/// <param name="Artist">The song's artist and <paramref name="Title"/>, once the agent has fetched a song from a link
+/// (<see cref="JobRequest.SongUrl"/>): what the mapset is named, the person's own where they typed them.</param>
 public sealed record JobProgress(
     string JobId,
     JobStage Stage,
@@ -89,7 +97,9 @@ public sealed record JobProgress(
     int DifficultyCount = 0,
     string? DifficultyName = null,
     int Attempt = 0,
-    double StarRating = 0);
+    double StarRating = 0,
+    string? Artist = null,
+    string? Title = null);
 
 /// <summary>One finished difficulty.</summary>
 /// <param name="Thinned">Notes were removed from the model's easiest output to reach an easy target.</param>
@@ -134,6 +144,20 @@ public static class JobLimits
     public const long MaxAudioBytes = 64L * 1024 * 1024;
     public const long MaxResultBytes = 96L * 1024 * 1024;
 
+    /// <summary>Songs fetched from a link (<see cref="JobRequest.SongUrl"/>): at most this long…</summary>
+    public const int MaxLinkedSongMinutes = 15;
+
+    /// <summary>…and kept as this format.</summary>
+    public const string LinkedSongExtension = ".mp3";
+
+    /// <summary>Links are at most this long.</summary>
+    public const int MaxLinkLength = 300;
+
+    private static readonly IReadOnlySet<string> LinkHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be",
+    };
+
     /// <summary>Beatmaps (.osu) sent with a song to analyse, to compare the analysis with: at most this many…</summary>
     public const int MaxMaps = 16;
 
@@ -152,9 +176,12 @@ public static class JobLimits
     public static string? Problem(JobRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (string.IsNullOrWhiteSpace(request.Title))
+        // A song from a link can be named after its video.
+        if (request.SongUrl is { } link && LinkProblem(link) is { } linkProblem)
+            return linkProblem;
+        if (request.SongUrl is null && string.IsNullOrWhiteSpace(request.Title))
             return "The song needs a title.";
-        if (string.IsNullOrWhiteSpace(request.Artist))
+        if (request.SongUrl is null && string.IsNullOrWhiteSpace(request.Artist))
             return "The song needs an artist.";
         if (string.IsNullOrWhiteSpace(request.Creator))
             return "The mapset needs a creator name.";
@@ -177,6 +204,17 @@ public static class JobLimits
         if (!double.IsFinite(request.Temperature) || request.Temperature is < 0.1 or > 2.0)
             return "The temperature must be between 0.1 and 2.";
         return TimingProblem(request.Bpm, request.OffsetMs);
+    }
+
+    /// <summary>What is wrong with a link to a song, or null when it is a YouTube one (the agent checks it's a video).</summary>
+    public static string? LinkProblem(string link)
+    {
+        ArgumentNullException.ThrowIfNull(link);
+        if (link.Length > MaxLinkLength)
+            return $"Links are limited to {MaxLinkLength} characters.";
+        if (!Uri.TryCreate(link.Trim(), UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http") || !LinkHosts.Contains(uri.Host))
+            return "Only YouTube links can be used.";
+        return null;
     }
 
     public const double MinBpm = 20.0;

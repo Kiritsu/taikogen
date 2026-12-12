@@ -23,6 +23,9 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" />
+    <!-- Songs from links: YoutubeExplode fetches a video's audio, Windows' Media Foundation (NAudio.Wasapi) makes it an .mp3. -->
+    <PackageReference Include="NAudio.Wasapi" />
+    <PackageReference Include="YoutubeExplode" />
   </ItemGroup>
 
   <!-- The website this build talks to by default (-p:AgentServer=…): friends then only enter a pairing code. -->

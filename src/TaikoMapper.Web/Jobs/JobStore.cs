@@ -28,8 +28,8 @@ public sealed class Job(
     public string Id { get; } = id;
     public string Workspace { get; } = workspace;
 
-    /// <summary>The mapset asked for; null for an analysis.</summary>
-    public JobRequest? Request { get; } = request;
+    /// <summary>The mapset asked for, named as the agent named a song from a link; null for an analysis.</summary>
+    public JobRequest? Request { get; internal set; } = request;
 
     /// <summary>The analysis asked for; null for a mapset.</summary>
     public AnalysisRequest? Analysis { get; } = analysis;
@@ -207,6 +207,15 @@ public sealed class JobStore
             job.Stage = progress.Stage;
             job.Latest = progress;
             job.Updated = _time.GetUtcNow();
+            // A song fetched from a link: the mapset (and its download) takes the names the agent found.
+            if (job.Request is { SongUrl: not null } request && progress.Artist is { Length: > 0 } artist && progress.Title is { Length: > 0 } title)
+            {
+                job.Request = request with
+                {
+                    Artist = artist[..Math.Min(artist.Length, JobLimits.MaxTextLength)],
+                    Title = title[..Math.Min(title.Length, JobLimits.MaxTextLength)],
+                };
+            }
             if (progress.DifficultyIndex >= 0)
                 job.Difficulties[progress.DifficultyIndex] = progress;
         }
@@ -214,6 +223,8 @@ public sealed class JobStore
 
     public async Task SaveResultAsync(Job job, Stream osz, long maxBytes, CancellationToken cancellationToken)
     {
+        // A job from a link sent no song: its folder starts with the result.
+        Directory.CreateDirectory(job.Folder);
         var temp = job.ResultPath + ".part";
         await using (var file = File.Create(temp))
         {

@@ -279,7 +279,7 @@ static async Task<(int ExitCode, bool HandedOver)> ServeAsync(
     };
 
     var model = await WhileUnreachableAsync(() => LoadModelAsync(settings, http, null, stop.Token), stop.Token);
-    AgentInfo Info() => new(Protocol.Version, name, version, model.Label, [.. model.Config.Authors.Keys], [Protocol.Features.Analysis, Protocol.Features.Timing, Protocol.Features.Maps]);
+    AgentInfo Info() => new(Protocol.Version, name, version, model.Label, [.. model.Config.Authors.Keys], [Protocol.Features.Analysis, Protocol.Features.Timing, Protocol.Features.Maps, Protocol.Features.Links]);
 
     var hub = new HubConnectionBuilder()
         .WithUrl(new Uri(new Uri(settings.Server!), Protocol.Routes.AgentHub), o => o.AccessTokenProvider = () => Task.FromResult(settings.Token))
@@ -367,7 +367,9 @@ static async Task<(int ExitCode, bool HandedOver)> ServeAsync(
             running = assignment.JobId;
             var request = assignment.Request;
             Console.WriteLine();
-            Console.WriteLine($"{request.Artist} - {request.Title}: {request.Difficulties.Count} difficulties");
+            Console.WriteLine(request.SongUrl is { } link
+                ? $"{link}: {request.Difficulties.Count} difficulties"
+                : $"{request.Artist} - {request.Title}: {request.Difficulties.Count} difficulties");
             if (request.Bpm is not null || request.OffsetMs is not null)
                 Console.WriteLine($"Timing set by hand: {(request.Bpm is { } bpm ? $"{bpm:0.##} BPM" : "BPM detected")}, {(request.OffsetMs is { } offset ? $"offset {offset:0.##} ms" : "offset detected")}");
             try

@@ -85,10 +85,17 @@
     // ---- the song ------------------------------------------------------------------------------------------------
 
     let song = null;
+    let link = null; // or a YouTube link to it, which the PC fetches (and names the song after)
+    const dropText = $('drop-label').textContent;
+    const linkPattern = /^https?:\/\/(www\.|m\.|music\.)?(youtube\.com|youtu\.be)\/\S+$/i;
 
     function chooseSong(file) {
         if (!file)
             return;
+        if (link) {
+            $('song-link').value = '';
+            chooseLink('');
+        }
         song = file;
         $('drop-label').textContent = `${file.name} · ${(file.size / 1024 / 1024).toFixed(1)} MB`;
         $('drop').classList.add('chosen');
@@ -117,6 +124,25 @@
         chooseSong(file);
     }
 
+    // A link instead of a file: title and artist may stay empty, the PC names the song after the video.
+    function chooseLink(text) {
+        link = linkPattern.test(text) ? text : null;
+        $('song-link').classList.toggle('invalid', Boolean(text) && !link);
+        $('link-note').hidden = !link;
+        if (link && song) {
+            song = null;
+            $('audio').value = '';
+            $('drop-label').textContent = dropText;
+            $('drop').classList.remove('chosen');
+        }
+        for (const id of ['title', 'artist']) {
+            $(id).required = !link;
+            $(id).placeholder = link ? 'from the video' : '';
+        }
+        updateGenerate();
+    }
+
+    $('song-link').addEventListener('input', (event) => chooseLink(event.target.value.trim()));
     $('audio').addEventListener('change', (event) => chooseByHand(event.target.files[0]));
     const drop = $('drop');
     drop.addEventListener('dragover', (event) => { event.preventDefault(); drop.classList.add('over'); });
@@ -160,7 +186,7 @@
 
     function updateGenerate() {
         const busy = job && !job.finished;
-        $('generate').disabled = !agent.online || !song || busy || difficulties().length === 0;
+        $('generate').disabled = !agent.online || !(song || link) || busy || difficulties().length === 0;
     }
 
     // ---- start a job ---------------------------------------------------------------------------------------------
@@ -181,8 +207,12 @@
             seed: Math.max(-2147483648, Math.min(2147483647, Math.round(Number($('seed').value) || 0))),
             temperature: Number($('temperature').value) || 0.8,
         };
-        if (!request.title || !request.artist || !request.creator)
-            return showError('Fill in the title, the artist and the creator.');
+        if (link)
+            request.songUrl = link;
+        if (!request.creator)
+            return showError('Fill in the creator.');
+        if (!link && (!request.title || !request.artist))
+            return showError('Fill in the title and the artist.');
         if (request.difficulties.some((d) => !(d.stars >= 0.5 && d.stars <= 15)))
             return showError('Star ratings must be between 0.5 and 15.');
         const bpmText = $('bpm').value.trim();
@@ -202,7 +232,8 @@
         storage.set('taiko.creator', request.creator);
 
         const form = new FormData();
-        form.append('audio', song, song.name);
+        if (!link)
+            form.append('audio', song, song.name);
         form.append('request', JSON.stringify(request));
 
         $('generate').disabled = true;
@@ -240,15 +271,20 @@
             request.onerror = () => { bar.hidden = true; reject(new Error('The upload failed: check your connection.')); };
             bar.value = 0;
             bar.hidden = false;
-            setStage('Sending the song…');
+            setStage(link ? 'Sending the link…' : 'Sending the song…');
             request.send(form);
         });
     }
 
     // ---- the job, live -------------------------------------------------------------------------------------------
 
+    // "Artist - Title", or, for a song from a link the PC hasn't named yet, the link.
+    function songName(request) {
+        return request.artist && request.title ? `${request.artist} - ${request.title}` : request.songUrl;
+    }
+
     function showJob(id, request) {
-        job = { id, rows: [], finished: false, name: `${request.artist} - ${request.title}` };
+        job = { id, rows: [], finished: false, name: songName(request), fromLink: Boolean(request.songUrl), timing: '' };
         $('job').hidden = false;
         $('download').hidden = true;
         $('to-analysis').hidden = true;
@@ -256,8 +292,8 @@
             request.bpm != null ? `${+request.bpm.toFixed(2)} BPM` : null,
             request.offsetMs != null ? `offset ${Math.round(request.offsetMs)} ms` : null,
         ].filter(Boolean);
-        $('job-title').textContent = `${request.artist} - ${request.title}`
-            + (timing.length ? ` · ${timing.join(', ')} set by hand` : '');
+        job.timing = timing.length ? ` · ${timing.join(', ')} set by hand` : '';
+        $('job-title').textContent = job.name + job.timing;
         const body = $('job-difficulties');
         body.replaceChildren();
         for (const difficulty of request.difficulties) {
@@ -279,7 +315,9 @@
 
     const stageText = {
         Queued: () => 'Waiting for your PC…',
-        Downloading: () => 'Your PC is downloading the song…',
+        Downloading: (p) => p.title
+            ? 'Your PC has the song: analysing it next…'
+            : job.fromLink ? 'Your PC is fetching the song from YouTube…' : 'Your PC is downloading the song…',
         Analyzing: () => 'Analysing the song (timing, rhythm)…',
         Attempt: (p) => `Generating ${p.difficultyName} (${p.difficultyIndex + 1}/${p.difficultyCount})…`,
         DifficultyDone: (p) => `Generating… ${p.difficultyIndex + 1}/${p.difficultyCount} done`,
@@ -290,6 +328,11 @@
     function applyProgress(progress) {
         if (stageText[progress.stage])
             setStage(stageText[progress.stage](progress));
+        // A song from a link, named by the PC after its video.
+        if (progress.artist && progress.title) {
+            job.name = `${progress.artist} - ${progress.title}`;
+            $('job-title').textContent = job.name + job.timing;
+        }
         const row = job.rows[progress.difficultyIndex];
         if (!row)
             return;

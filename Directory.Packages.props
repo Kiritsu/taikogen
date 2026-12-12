@@ -13,8 +13,10 @@
   <ItemGroup Label="Audio + DSP">
     <PackageVersion Include="FftFlat" Version="1.0.1" />
     <PackageVersion Include="NAudio.Core" Version="2.3.0" />
+    <PackageVersion Include="NAudio.Wasapi" Version="2.3.0" />
     <PackageVersion Include="NLayer" Version="1.16.0" />
     <PackageVersion Include="NVorbis" Version="0.10.5" />
+    <PackageVersion Include="YoutubeExplode" Version="6.6.4" />
   </ItemGroup>
 
   <ItemGroup Label="ML">

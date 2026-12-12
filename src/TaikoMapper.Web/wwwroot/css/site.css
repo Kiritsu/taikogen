@@ -136,6 +136,8 @@ button.remove { margin: 0; padding: .3rem .55rem; background: transparent; color
 .drop input { display: none; }
 .drop.over { border-color: var(--accent-2); }
 .drop.chosen { border-style: solid; border-color: var(--accent-2); color: var(--text); }
+.song-link { display: block; margin-top: .6rem; }
+.song-link input.invalid { border-color: var(--error); }
 
 table { width: 100%; border-collapse: collapse; }
 th { text-align: left; color: var(--muted); font-weight: 500; font-size: .85rem; }

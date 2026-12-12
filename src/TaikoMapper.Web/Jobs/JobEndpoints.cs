@@ -56,8 +56,9 @@ public static class JobEndpoints
                     : Results.NotFound())
             .RequireAuthorization(BrowserAccess.Policy);
 
+        // A job from a link has no song here: its PC fetches it.
         app.MapGet("/api/agent/jobs/{id}/audio", (string id, ClaimsPrincipal user, JobStore jobs) =>
-                jobs.Get(id) is { } job && job.Workspace == AgentToken.WorkspaceOf(user)
+                jobs.Get(id) is { } job && job.Workspace == AgentToken.WorkspaceOf(user) && File.Exists(job.AudioPath)
                     ? Results.File(job.AudioPath, "application/octet-stream")
                     : Results.NotFound())
             .RequireAuthorization(AgentToken.Policy);
@@ -103,27 +104,46 @@ public static class JobEndpoints
         HttpContext http, JobStore jobs, AgentRegistry agents, IHubContext<AgentHub> agentHub, IHubContext<BrowserHub> browsers, CancellationToken cancellationToken)
     {
         var workspace = Workspace.Of(http);
-        var (form, audio, extension, invalid) = await ReadSongAsync(http, cancellationToken);
-        if (invalid is not null)
-            return invalid;
-        if (Deserialize<JobRequest>(form!) is not { } request)
+        if (!http.Request.HasFormContentType)
+            return BadRequest("Send the song and the request as a form.");
+        var form = await http.Request.ReadFormAsync(cancellationToken);
+        if (Deserialize<JobRequest>(form) is not { } request)
             return BadRequest("The request is malformed.");
+
+        // The song comes with the job, or the agent fetches it from a link (as an .mp3).
+        IFormFile? audio = null;
+        string extension;
+        if (request.SongUrl is null)
+        {
+            (audio, extension, var invalid) = SongOf(form);
+            if (invalid is not null)
+                return invalid;
+        }
+        else
+        {
+            if (form.Files.GetFile("audio") is not null)
+                return BadRequest("Send a song or a link to one, not both.");
+            extension = JobLimits.LinkedSongExtension;
+        }
         if (JobLimits.Problem(request) is { } problem)
             return BadRequest(problem);
 
         if (agents.OnlineFor(workspace) is not { Info: { } info } agent)
             return Conflict("Your PC isn't connected: start the agent on it first.");
+        if (request.SongUrl is not null && !info.Can(Protocol.Features.Links))
+            return Conflict("Your PC runs an older agent that can't fetch songs from links: download it again and restart it, or choose the song's file.");
         if (request.Author is { } author && !info.Authors.Contains(author))
             return BadRequest($"The model on your PC has no mapper named '{author}'.");
         if ((request.Bpm is not null || request.OffsetMs is not null) && !info.Can(Protocol.Features.Timing))
             return Conflict("Your PC runs an older agent that can't use timing set by hand: download it again and restart it, or leave the timing empty.");
         // Reserved atomically (two tabs can't both start one); jobs that went silent are failed, and their pages told.
-        var job = jobs.Reserve(workspace, request, extension!, out var silent);
+        var job = jobs.Reserve(workspace, request, extension, out var silent);
         await TellSilentAsync(browsers, workspace, silent);
         if (job is null)
             return Conflict("Your PC is busy with another song: wait for it to finish.");
 
-        await SaveSongAsync(jobs, job, audio!, cancellationToken);
+        if (audio is not null)
+            await SaveSongAsync(jobs, job, audio, cancellationToken);
         jobs.Assigned(job, agent.AgentId);
 
         // Not the request's token: once the song is saved, the job must reach the PC even if the page went away.
@@ -175,14 +195,20 @@ public static class JobEndpoints
             return (null, null, null, BadRequest("Send the song and the request as a form."));
 
         var form = await http.Request.ReadFormAsync(cancellationToken);
+        var (audio, extension, problem) = SongOf(form);
+        return (form, audio, extension, problem);
+    }
+
+    private static (IFormFile? Audio, string Extension, IResult? Problem) SongOf(IFormCollection form)
+    {
         if (form.Files.GetFile("audio") is not { Length: > 0 } audio)
-            return (null, null, null, BadRequest("Choose a song."));
+            return (null, "", BadRequest("Choose a song."));
         var extension = Path.GetExtension(audio.FileName).ToLowerInvariant();
         if (!JobLimits.AudioExtensions.Contains(extension))
-            return (null, null, null, BadRequest("The song must be an .mp3, .ogg or .wav file."));
+            return (null, "", BadRequest("The song must be an .mp3, .ogg or .wav file."));
         if (audio.Length > JobLimits.MaxAudioBytes)
-            return (null, null, null, Results.Problem($"The song is larger than {JobLimits.MaxAudioBytes / 1024 / 1024} MB.", statusCode: StatusCodes.Status413PayloadTooLarge));
-        return (form, audio, extension, null);
+            return (null, "", Results.Problem($"The song is larger than {JobLimits.MaxAudioBytes / 1024 / 1024} MB.", statusCode: StatusCodes.Status413PayloadTooLarge));
+        return (audio, extension, null);
     }
 
     /// <summary>What is wrong with the beatmaps sent to compare with (the form's "map" files), or null.</summary>

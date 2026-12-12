@@ -51,6 +51,23 @@ Three projects:
    ignore them, so the site refuses such a job (409) and tells the person to update the agent; jobs without timing
    still run on older agents. The analysis page can hand a song and its timing over: it opens `/?from=analysis&bpm=…&offset=…`
    and this page takes the song from the browser's storage, fills the timing in and clears the address.
+
+   **Or a link to the song.** Instead of a file, the page can send a YouTube link (`songUrl` in the request, no
+   `audio`; youtube.com, music.youtube.com or youtu.be, up to 300 characters). Then the title and artist may stay
+   empty. An agent without `links` in its features is refused (409). The site keeps no song for such a job: the agent
+   fetches it ([`LinkedSongs`](../src/TaikoMapper.Agent/LinkedSongs.cs), with
+   [YoutubeExplode](https://github.com/Tyrrrz/YoutubeExplode), MIT). It takes the video's best AAC audio, refuses live
+   streams and videos over 15 minutes, and makes it an `.mp3` (192 kbps) with Windows' Media Foundation, since osu!
+   plays `.mp3` and `.ogg` but not `.m4a`. It names what was left empty after the video
+   ([`SongNames`](../src/TaikoMapper.Agent/SongNames.cs)):
+   - "Artist - Title" splits at the dash.
+   - A YouTube Music "Artist - Topic" channel is the artist.
+   - "Artist「Title」" splits at the brackets.
+   - Otherwise the channel is the artist.
+   - Noise such as "(Official Video)", "【MV】" or "[Lyrics]" is dropped; "(feat. …)" or "【… Remix】" stays.
+
+   It reports the names with its `Downloading` step (`JobProgress.Artist`/`Title`). The site renames the job, so the
+   page, a reload and the download (`Artist - Title.osz`) all use them.
 2. **The agent downloads** the song (`GET /api/agent/jobs/{id}/audio`, with its token) and generates. Every step goes
    back over the hub — downloading, analysing, each difficulty's search attempts with their star ratings, packaging,
    uploading — and the site forwards it to the workspace's pages, which show it live.
@@ -242,9 +259,12 @@ one-job limit, the accepted formats, job expiry and the stale-job rule; the mode
 the agent download, and the agent the site hands out (its hash, recomputed when it changes, and the file) for paired
 PCs only; an analysis from the page to the PC and its report back, kept apart from mapsets, refused
 for an older agent and checked for timing set by hand; the maps sent with a song reach the PC (only its own), and too
-many, empty or too large ones, or maps for an agent that can't read them, are refused. [`TaikoMapper.Agent.Tests`](../tests/TaikoMapper.Agent.Tests)
+many, empty or too large ones, or maps for an agent that can't read them, are refused; a job from a link reaches the
+PC without a song and takes the names it found (on the page, after a reload, in the download's name), and links that
+aren't YouTube ones, come with a song too or go to an agent that can't fetch them are refused. [`TaikoMapper.Agent.Tests`](../tests/TaikoMapper.Agent.Tests)
 checks the model cache (downloaded once, replaced when retrained, refused when the download doesn't match its version),
-the self-update (nothing downloaded when the site hands out this agent or none, another one downloaded next to it and
+songs from links (named after their video: dashes, Topic channels, Japanese brackets, noise dropped, within the
+site's limits; only YouTube videos fetched; AAC made an `.mp3` the mapper decodes), the self-update (nothing downloaded when the site hands out this agent or none, another one downloaded next to it and
 copied over it only once it has ended, a download that doesn't match refused, the same options without the used
 pairing code),
 that kept mapsets never overwrite each other, and the analysis report (a kick track's tempo and onsets, its signals'

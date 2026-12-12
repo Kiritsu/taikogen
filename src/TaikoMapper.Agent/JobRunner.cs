@@ -90,7 +90,22 @@ public sealed class JobRunner(HttpClient http, Action<string> log)
         {
             report(new JobProgress(assignment.JobId, JobStage.Downloading));
             var audioPath = Path.Combine(folder, "audio" + assignment.AudioExtension);
-            await DownloadAsync(Protocol.Routes.JobAudio(assignment.JobId), audioPath, cancellationToken);
+            if (request.SongUrl is { } link)
+            {
+                // From a link: what the person left empty is named after the video, and the site told so.
+                var song = await LinkedSongs.FetchAsync(link, audioPath, cancellationToken);
+                request = request with
+                {
+                    Artist = string.IsNullOrWhiteSpace(request.Artist) ? song.Artist : request.Artist,
+                    Title = string.IsNullOrWhiteSpace(request.Title) ? song.Title : request.Title,
+                };
+                log($"{request.Artist} - {request.Title}");
+                report(new JobProgress(assignment.JobId, JobStage.Downloading, Artist: request.Artist, Title: request.Title));
+            }
+            else
+            {
+                await DownloadAsync(Protocol.Routes.JobAudio(assignment.JobId), audioPath, cancellationToken);
+            }
 
             var difficulties = request.Difficulties.Select(d => new DifficultyRequest(d.Stars, d.Name)).ToList();
             var options = new GenerationOptions(Bpm: request.Bpm, Offset: request.OffsetMs, Temperature: request.Temperature, Seed: request.Seed);

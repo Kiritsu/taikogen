@@ -39,6 +39,10 @@
         <input type="file" id="audio" accept=".mp3,.ogg,.wav" />
         <span id="drop-label">Drop a song here, or click to choose one (.mp3, .ogg, .wav)</span>
     </label>
+    <label class="song-link">Or a YouTube link to it
+        <input type="url" id="song-link" maxlength="300" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off" />
+    </label>
+    <p id="link-note" class="hint" hidden>Your PC fetches the song from YouTube. Title and artist you leave empty are taken from the video.</p>
     <p id="handoff-note" class="hint" hidden></p>
 
     <details id="timing">

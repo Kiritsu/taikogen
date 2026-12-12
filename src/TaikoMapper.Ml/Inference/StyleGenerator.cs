@@ -26,7 +26,8 @@ namespace TaikoMapper.Ml.Inference;
 /// Every attempt has its streams cut to what a human map of the target rating plays (<see cref="StreamBreaker"/>),
 /// where the model itself expected rests as it decoded, before it is rated, so the search makes up for the removed
 /// notes. Asked for more or fewer quarter-beat bursts (<see cref="GenerationOptions.Bursts"/>), every attempt first has
-/// them added or removed where the model found them likeliest (<see cref="BurstFiller"/>).
+/// them added or removed where the model found them likeliest (<see cref="BurstFiller"/>), and the chosen chart keeps the
+/// share of finishers the difficulty has without them (<see cref="FinisherShare"/>).
 /// A mapset's difficulties all reuse the one audio analysis, so they share the same timing.
 /// </remarks>
 public sealed class StyleGenerator
@@ -91,19 +92,22 @@ public sealed class StyleGenerator
         var transitions = TaikoTokens.Transitions(model.Vocab); // rolls stay well-formed; null for hits-only models
         var unsharpened = TaikoTokens.Unsharpened(model.Vocab); // drum-roll starts and swells, untouched by the temperature
         var quarterOffBeats = song.IsEmpty || options.Bursts == 0 ? null : QuarterOffBeats(song);
+        var vocab = model.Vocab;
         var authorName = authorId < 0
             ? "generic"
             : config.Authors.FirstOrDefault(kv => kv.Value == authorId).Key ?? "model";
 
-        // Same conditioning + token rates + thinning + stream limits + seed ⇒ same chart. Every search starts at 0.5,
-        // 0.25…, so difficulties repeat each other's attempts (those with the same rates): decode each conditioning and
-        // rate each variant once (at each OD: it enters the rating).
-        var decoded = new Dictionary<(double Conditioning, TokenRates Rates), (TaikoToken[] Tokens, float[] RestProbability)>();
-        var rated = new Dictionary<(double Conditioning, TokenRates Rates, double MinGapMs, int MaxNotes, StreamLimits Limits, DifficultySettings Settings), (TaikoChart Chart, double Stars)>();
+        // Same conditioning + token rates + bursts + thinning + stream limits + seed ⇒ same chart. Every search starts at
+        // 0.5, 0.25…, so difficulties repeat each other's attempts (those with the same rates), and a difficulty asked for
+        // more or fewer bursts searches without them too: decode each conditioning and rate each variant once (at each
+        // OD: it enters the rating).
+        var decoded = new Dictionary<(double Conditioning, TokenRates Rates), (TaikoToken[] Tokens, float[] RestProbability, float[]? Probabilities)>();
+        var rated = new Dictionary<(double Conditioning, TokenRates Rates, double Bursts, double MinGapMs, int MaxNotes, StreamLimits Limits, DifficultySettings Settings), (TaikoChart Chart, double Stars, TaikoToken[] Tokens)>();
 
-        (TaikoChart Chart, double Stars) Rate(double conditioning, TokenRates rates, double minGapMs, int maxNotes, StreamLimits limits, DifficultySettings settings)
+        (TaikoChart Chart, double Stars, TaikoToken[] Tokens) Rate(
+            double conditioning, TokenRates rates, double bursts, double minGapMs, int maxNotes, StreamLimits limits, DifficultySettings settings)
         {
-            if (rated.TryGetValue((conditioning, rates, minGapMs, maxNotes, limits, settings), out var known))
+            if (rated.TryGetValue((conditioning, rates, bursts, minGapMs, maxNotes, limits, settings), out var known))
                 return known;
             if (!decoded.TryGetValue((conditioning, rates), out var decode))
             {
@@ -111,9 +115,11 @@ public sealed class StyleGenerator
                     ? null
                     : TaikoTokens.UnsharpenedWeights(model.Vocab, config.FillerWeight, rates.DrumRoll, rates.Swell);
                 var scales = TaikoTokens.SharpenedScales(model.Vocab, rates.Finisher);
-                decoded[(conditioning, rates)] = decode = DecodeTokens(song, decoder, transitions, unsharpened, weights, scales, quarterOffBeats, conditioning, options);
+                decoded[(conditioning, rates)] = decode = DecodeTokens(song, decoder, transitions, unsharpened, weights, scales, quarterOffBeats is not null, vocab, conditioning, options);
             }
-            var tokens = decode.Tokens;
+            var tokens = bursts == 0
+                ? decode.Tokens
+                : _guard.Apply(BurstFiller.Apply(decode.Tokens, quarterOffBeats!, song.TicksPerBeat / 4, decode.Probabilities, vocab, bursts), song.TickTimesMs);
 
             var final = minGapMs > 0 || maxNotes != int.MaxValue
                 ? NoteThinner.Thin(tokens, song.TickTimesMs, song.MetricLevels, song.OnsetStrength, minGapMs, maxNotes)
@@ -126,7 +132,7 @@ public sealed class StyleGenerator
                 final = _guard.Apply(broken, song.TickTimesMs);
             }
             var chart = ToChart(song, authorName, final);
-            return rated[(conditioning, rates, minGapMs, maxNotes, limits, settings)] = (chart, _rate(chart, settings));
+            return rated[(conditioning, rates, bursts, minGapMs, maxNotes, limits, settings)] = (chart, _rate(chart, settings), final);
         }
 
         var results = new GeneratedDifficulty[count];
@@ -146,61 +152,81 @@ public sealed class StyleGenerator
             }
 
             var attempt = 0;
-            double Try(double conditioning, double minGapMs, int maxNotes = int.MaxValue)
+            double Try(double conditioning, double bursts, double minGapMs, int maxNotes = int.MaxValue)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var stars = Rate(conditioning, rates, minGapMs, maxNotes, limits, settings).Stars;
+                var stars = Rate(conditioning, rates, bursts, minGapMs, maxNotes, limits, settings).Stars;
                 progress?.Invoke(new GenerationProgress(GenerationStage.Attempt, index, count, names[index], ++attempt, stars));
                 return stars;
             }
 
-            // 1) Steer the model: search its difficulty conditioning.
-            var (conditioning, starRating, iterations) = SearchConditioning(c => Try(c, 0.0), target, tolerance, options.MaxIterations);
-            var best = (Conditioning: conditioning, MinGapMs: 0.0, MaxNotes: int.MaxValue, Stars: starRating, Iteration: iterations);
-            bool Closer(double stars) => Math.Abs(stars - target) < Math.Abs(best.Stars - target);
-
-            // 2) Still too hard? The model's easiest setting can't go lower (fast songs), so thin its
-            //    easiest output, searching the minimum gap between notes until the target is reached.
-            if (starRating > target + tolerance)
+            (double Conditioning, double MinGapMs, int MaxNotes, double Stars, int Iteration) Search(double bursts)
             {
-                var easiest = Try(0.0, 0.0);
-                if (Closer(easiest))
-                    best = (0.0, 0.0, int.MaxValue, easiest, attempt);
+                // 1) Steer the model: search its difficulty conditioning.
+                var start = attempt;
+                var (conditioning, starRating, iterations) = SearchConditioning(c => Try(c, bursts, 0.0), target, tolerance, options.MaxIterations);
+                var best = (Conditioning: conditioning, MinGapMs: 0.0, MaxNotes: int.MaxValue, Stars: starRating, Iteration: start + iterations);
+                bool Closer(double stars) => Math.Abs(stars - target) < Math.Abs(best.Stars - target);
 
-                if (easiest > target + tolerance)
+                // 2) Still too hard? The model's easiest setting can't go lower (fast songs), so thin its
+                //    easiest output, searching the minimum gap between notes until the target is reached.
+                if (starRating > target + tolerance)
                 {
-                    // The search variable x = 1 − gap / MaxGap makes the rating rise with x, as the search expects.
-                    var afterEasiest = attempt;
-                    var (x, thinnedStars, thinIteration) = SearchConditioning(v => Try(0.0, GapFor(v)), target, tolerance, options.MaxIterations);
-                    if (Closer(thinnedStars))
-                        best = (0.0, GapFor(x), int.MaxValue, thinnedStars, afterEasiest + thinIteration);
+                    var easiest = Try(0.0, bursts, 0.0);
+                    if (Closer(easiest))
+                        best = (0.0, 0.0, int.MaxValue, easiest, attempt);
 
-                    // 3) The gap moves in coarse steps (a note every beat, every two beats…). If the target
-                    //    falls between two steps, start from the denser one and keep its strongest notes up
-                    //    to a budget, searching the budget between the two steps' note counts.
-                    if (Math.Abs(best.Stars - target) > tolerance)
+                    if (easiest > target + tolerance)
                     {
-                        var gapTries = rated
-                            .Where(kv => kv.Key.Conditioning == 0.0 && kv.Key.Rates == rates && kv.Key.MaxNotes == int.MaxValue && kv.Key.Limits == limits && kv.Key.Settings == settings)
-                            .Select(kv => (kv.Key.MinGapMs, kv.Value.Stars, Notes: kv.Value.Chart.NoteCount))
-                            .ToList();
-                        var denser = gapTries.Where(t => t.Stars > target).MinBy(t => t.Stars);
-                        var sparser = gapTries.Where(t => t.Stars < target).OrderByDescending(t => t.Stars).Select(t => t.Notes).FirstOrDefault();
-                        int Budget(double v) => sparser + (int)Math.Round(v * (denser.Notes - sparser));
+                        // The search variable x = 1 − gap / MaxGap makes the rating rise with x, as the search expects.
+                        var afterEasiest = attempt;
+                        var (x, thinnedStars, thinIteration) = SearchConditioning(v => Try(0.0, bursts, GapFor(v)), target, tolerance, options.MaxIterations);
+                        if (Closer(thinnedStars))
+                            best = (0.0, GapFor(x), int.MaxValue, thinnedStars, afterEasiest + thinIteration);
 
-                        var afterGaps = attempt;
-                        var (y, budgetStars, budgetIteration) = SearchConditioning(v => Try(0.0, denser.MinGapMs, Budget(v)), target, tolerance, options.MaxIterations);
-                        if (Closer(budgetStars))
-                            best = (0.0, denser.MinGapMs, Budget(y), budgetStars, afterGaps + budgetIteration);
+                        // 3) The gap moves in coarse steps (a note every beat, every two beats…). If the target
+                        //    falls between two steps, start from the denser one and keep its strongest notes up
+                        //    to a budget, searching the budget between the two steps' note counts.
+                        if (Math.Abs(best.Stars - target) > tolerance)
+                        {
+                            var gapTries = rated
+                                .Where(kv => kv.Key.Conditioning == 0.0 && kv.Key.Rates == rates && kv.Key.Bursts == bursts && kv.Key.MaxNotes == int.MaxValue && kv.Key.Limits == limits && kv.Key.Settings == settings)
+                                .Select(kv => (kv.Key.MinGapMs, kv.Value.Stars, Notes: kv.Value.Chart.NoteCount))
+                                .ToList();
+                            var denser = gapTries.Where(t => t.Stars > target).MinBy(t => t.Stars);
+                            var sparser = gapTries.Where(t => t.Stars < target).OrderByDescending(t => t.Stars).Select(t => t.Notes).FirstOrDefault();
+                            int Budget(double v) => sparser + (int)Math.Round(v * (denser.Notes - sparser));
+
+                            var afterGaps = attempt;
+                            var (y, budgetStars, budgetIteration) = SearchConditioning(v => Try(0.0, bursts, denser.MinGapMs, Budget(v)), target, tolerance, options.MaxIterations);
+                            if (Closer(budgetStars))
+                                best = (0.0, denser.MinGapMs, Budget(y), budgetStars, afterGaps + budgetIteration);
+                        }
                     }
                 }
+                return best;
             }
 
-            var chosen = rated[(best.Conditioning, rates, best.MinGapMs, best.MaxNotes, limits, settings)].Chart;
+            // More or fewer bursts: their room lowers the conditioning (or raises it), and the model, playing as for an
+            // easier map (or a harder one), places more finishers (or fewer). Keep the share of finishers this
+            // difficulty has without the setting (FinisherShare); the rhythm stays, so the rating barely moves.
+            var plainShare = options.Bursts == 0 ? 0.0 : FinisherShare.Of(Chosen(Search(0.0), 0.0).Tokens);
+            var best = Search(options.Bursts);
+            var (chosen, stars, _) = Chosen(best, options.Bursts);
+            if (options.Bursts != 0)
+            {
+                var tokens = FinisherShare.Match(Chosen(best, options.Bursts).Tokens, plainShare, decoded[(best.Conditioning, rates)].Probabilities, vocab);
+                chosen = ToChart(song, authorName, tokens);
+                stars = _rate(chosen, settings);
+            }
+
+            (TaikoChart Chart, double Stars, TaikoToken[] Tokens) Chosen((double Conditioning, double MinGapMs, int MaxNotes, double Stars, int Iteration) found, double bursts) =>
+                rated[(found.Conditioning, rates, bursts, found.MinGapMs, found.MaxNotes, limits, settings)];
+
             results[index] = new GeneratedDifficulty(
-                names[index], target, chosen, best.Stars, best.Conditioning, best.Iteration,
+                names[index], target, chosen, stars, best.Conditioning, best.Iteration,
                 best.MinGapMs, best.MaxNotes == int.MaxValue ? null : best.MaxNotes, settings);
-            progress?.Invoke(new GenerationProgress(GenerationStage.DifficultyDone, index, count, names[index], best.Iteration, best.Stars));
+            progress?.Invoke(new GenerationProgress(GenerationStage.DifficultyDone, index, count, names[index], best.Iteration, stars));
         }
 
         return results;
@@ -318,11 +344,13 @@ public sealed class StyleGenerator
 
     /// <summary>
     /// Decodes the song at one conditioning value and applies the playability guards. Also returns, per tick, how likely
-    /// the model thought a rest was there (<see cref="StyleDecoder.Decode"/>), which says where to cut its streams.
+    /// the model thought a rest was there (<see cref="StyleDecoder.Decode"/>), which says where to cut its streams, and,
+    /// when <paramref name="withProbabilities"/>, its probability of every token, which says where to add or remove
+    /// bursts and finishers.
     /// </summary>
-    private (TaikoToken[] Tokens, float[] RestProbability) DecodeTokens(
+    private (TaikoToken[] Tokens, float[] RestProbability, float[]? Probabilities) DecodeTokens(
         SongAnalysis song, StyleDecoder decoder, bool[]? transitions, bool[]? unsharpened, float[]? unsharpenedWeights,
-        float[]? sharpenedScales, bool[]? quarterOffBeats, double conditioning, GenerationOptions options)
+        float[]? sharpenedScales, bool withProbabilities, int vocab, double conditioning, GenerationOptions options)
     {
         if (options.Dynamics == 0.0)
             MapFeatureExtractor.SetDifficulty(song.Features, conditioning);
@@ -332,16 +360,13 @@ public sealed class StyleGenerator
 
         // Swells only over calm audio (SwellMask); a hits-only model has none to place.
         var rest = new float[song.Features.Length];
-        var vocab = transitions is null ? TaikoTokens.HitsOnly : TaikoTokens.Count;
-        var probabilities = quarterOffBeats is null ? null : new float[song.Features.Length * vocab];
+        var probabilities = withProbabilities ? new float[song.Features.Length * vocab] : null;
         var ids = decoder.Decode(song.Features, options.Temperature, options.Seed, transitions, unsharpened, unsharpenedWeights,
             transitions is null ? null : song.SwellMask, rest, sharpenedScales, probabilities);
         var tokens = new TaikoToken[ids.Length];
         for (var t = 0; t < ids.Length; t++)
             tokens[t] = (TaikoToken)ids[t];
-        if (quarterOffBeats is not null)
-            tokens = BurstFiller.Apply(_guard.Apply(tokens, song.TickTimesMs), quarterOffBeats, song.TicksPerBeat / 4, probabilities, vocab, options.Bursts);
-        return (_guard.Apply(tokens, song.TickTimesMs), rest);
+        return (_guard.Apply(tokens, song.TickTimesMs), rest, probabilities);
     }
 
     /// <summary>Per tick, whether it is a quarter beat off the song's half-beat grid.</summary>

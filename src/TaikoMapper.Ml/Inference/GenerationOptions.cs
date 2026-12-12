@@ -19,7 +19,8 @@ namespace TaikoMapper.Ml.Inference;
 /// More quarter-beat bursts (above 0, up to 1) or fewer (below 0, down to −1) than the model plays: the share of the
 /// candidate quarter off-beats filled, or of the notes on them removed, where the model found them likeliest
 /// (<see cref="BurstFiller"/>). 0 leaves the model's own. The star search still hits the target, so more bursts come
-/// with fewer notes elsewhere.
+/// with fewer notes elsewhere, and each difficulty keeps the share of finishers it has without the setting
+/// (<see cref="FinisherShare"/>; it is searched both ways).
 /// </param>
 /// <param name="BreakStreams">
 /// Whether runs of notes longer than a human map of the target rating plays are cut into shorter ones

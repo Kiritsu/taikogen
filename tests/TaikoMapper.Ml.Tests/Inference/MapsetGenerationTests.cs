@@ -151,6 +151,25 @@ public class MapsetGenerationTests
             new StyleGenerator(FakeRating).GenerateMapset(_audio, model, wrong, -1, [new(3.0)]));
     }
 
+    [TestCase(0.5)]
+    [TestCase(1.0)]
+    public void More_bursts_keep_the_share_of_finishers_the_difficulty_has_without_them(double bursts)
+    {
+        var (model, config) = HalfBeatModel();
+        DifficultyRequest[] request = [new(6.0)];
+        static double Share(GeneratedDifficulty d) => (double)d.Chart.Notes.Count(n => n.IsFinisher) / d.Chart.Notes.Count;
+
+        var plain = new StyleGenerator(FakeRating).GenerateMapset(_audio, model, config, -1, request, new GenerationOptions(Seed: 3))[0];
+        var more = new StyleGenerator(FakeRating).GenerateMapset(_audio, model, config, -1, request, new GenerationOptions(Seed: 3, Bursts: bursts))[0];
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Share(plain), Is.GreaterThan(0.1), "precondition: the model plays finishers");
+            Assert.That(more.Chart.Notes.Count, Is.GreaterThan(plain.Chart.Notes.Count * 1.2), "precondition: the bursts were filled with small hits");
+            Assert.That(Share(more), Is.EqualTo(Share(plain)).Within(0.5 / more.Chart.Notes.Count + 1e-9));
+        });
+    }
+
     [TestCase(-1.5)]
     [TestCase(1.01)]
     [TestCase(double.NaN)]
@@ -295,6 +314,48 @@ public class MapsetGenerationTests
     /// <param name="dense">Bias the head hard against "no note", so nearly every tick gets one.</param>
     /// <param name="vocab">Tokens the head predicts: the full set, or <see cref="TaikoTokens.HitsOnly"/> for a model trained before rolls.</param>
     /// <param name="rollHeavy">Bias the head towards starting and holding rolls.</param>
+    /// <summary>
+    /// A model that plays every half beat and nothing else, whatever the conditioning: a don or a kat, a third of them big.
+    /// Its two hidden units are +1 on the beat or on its half respectively and −1 elsewhere (tanh of a steep step on the
+    /// tick-in-beat cosine), so a hit's logit is 10 on a half beat and −10 off it.
+    /// </summary>
+    private static (StyleModelRuntime Model, ModelConfig Config) HalfBeatModel()
+    {
+        const int d = 2, h = 2;
+        var vocab = TaikoTokens.Count;
+        var features = MapFeatureExtractor.FeatureNames.Length;
+        var cosine = Array.IndexOf(MapFeatureExtractor.FeatureNames, "tick_in_beat_cos");
+
+        var projection = new float[d * features];
+        projection[cosine] = 1f;                 // x0 = cos
+        projection[features + cosine] = -1f;     // x1 = −cos
+        var gruInput = new float[3 * h * d];     // gates: reset | update | new
+        var gruInputBias = new float[3 * h];
+        gruInputBias[h] = gruInputBias[h + 1] = -30f; // update gate shut: the state is the new gate
+        gruInput[(2 * h) * d] = 1000f;           // n0 = tanh(1000·cos − 995): +1 on the beat only
+        gruInput[(2 * h + 1) * d + 1] = 1000f;   // n1 = tanh(−1000·cos − 995): +1 on the half beat only
+        gruInputBias[2 * h] = gruInputBias[2 * h + 1] = -995f;
+
+        var head = new float[vocab * h];
+        var headBias = Enumerable.Repeat(-30f, vocab).ToArray();
+        headBias[(int)TaikoToken.None] = 0f;
+        foreach (var (token, bias) in new[] { (TaikoToken.Don, 10f), (TaikoToken.Kat, 10f), (TaikoToken.LargeDon, 9.5f), (TaikoToken.LargeKat, 9.5f) })
+        {
+            head[(int)token * h] = head[(int)token * h + 1] = 10f;
+            headBias[(int)token] = bias;
+        }
+
+        var weights = new StyleModelWeights(
+            features, d, h, 2,
+            projection, new float[d], new float[2 * d], new float[(vocab + 1) * d],
+            gruInput, new float[3 * h * h], gruInputBias, new float[3 * h],
+            head, headBias);
+        var config = new ModelConfig(
+            features, MapTokenizer.DefaultTicksPerBeat, d, h, 1,
+            new Dictionary<string, int> { ["alice"] = 0, ["bob"] = 1 }, MapFeatureExtractor.FeatureNames) { Vocab = vocab };
+        return (new StyleModelRuntime(weights), config);
+    }
+
     private static (StyleModelRuntime Model, ModelConfig Config) RandomModel(int seed, bool dense = false, int vocab = TaikoTokens.Count, bool rollHeavy = false)
     {
         var rng = new Random(seed);

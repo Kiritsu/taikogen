@@ -255,25 +255,38 @@ the site's **Bursts** setting) moves that, using what the model itself found lik
   given share where the model gave a rest the most chance are removed; finishers stay.
 
 It runs on every attempt before the streams are cut, so the search still hits the target, with fewer notes
-elsewhere. At the star ratings of 21 human maps of 4–6★ (40 corpus sets, generic style):
+elsewhere. That moves the conditioning — more bursts lower it, fewer raise it — and with it the model's finishers:
+playing as for an easier map, it places more. At first, on the maps below, finishers went from 4.5% of hits to 6.2%
+with 0.3 and 6.5% with 0.6; on the Kobaryo Oni (seed 0), from 7% to 12% and 14%. So a difficulty asked for more or
+fewer bursts is searched without them too, and its chart gets back that chart's share of finishers
+([`FinisherShare`](../src/TaikoMapper.Ml/Inference/FinisherShare.cs)): the finishers the model found least likely to be
+big are made small, or, when there are too few, the small hits it found likeliest to be big are made big. The rhythm
+stays. The second search reuses the first one's decodes where they meet: a mapset of three difficulties of the Kobaryo
+song took 12 s instead of 10.
 
-| `--bursts` | notes in 1/4 runs of 3+ | 1/4 runs of 5+ per map | mean star error |
-|---|---|---|---|
-| −1 | 11% | 6.7 | 0.35 |
-| −0.75 | 26% | 17.0 | 0.17 |
-| −0.5 | 36% | 26.6 | 0.19 |
-| 0 (the model) | 53–57% | 47.2–54.8 | 0.16 |
-| 0.3 | 62% | 61.4 | 0.21 |
-| 0.6 | 70% | 72.1 | 0.27 |
-| human maps | 51% | 31.3 | — |
+At the star ratings of 21 human maps of 4–6★ (40 corpus sets, generic style, each set's own seed):
 
-(Each row is a mean over the same 21 maps, but the seeds differed between runs, which moves a row by about 4 points:
-the model's own row is from two runs.) Finishers rise a little, as the search lowers the conditioning and the model
-plays like an easier map: 4.5% of notes at 0, 6.2% at 0.3, 6.5% at 0.6 (human maps: 4.9%); on the Kobaryo Oni, 7% →
-12% → 14% (Hivie's: 1.9%).
+| `--bursts` | notes in 1/4 runs of 3+ | 1/4 runs of 5+ per map | finishers | mean star error |
+|---|---|---|---|---|
+| −1 | 8% | 5.2 | 5.4% | 0.25 |
+| −0.6 (the site's fewer) | 32% | 22.2 | 5.1% | 0.18 |
+| 0 (the model) | 58% | 57.4 | 4.8% | 0.14 |
+| 0.3 (more) | 66% | 66.0 | 4.6% | 0.17 |
+| 0.6 (many more) | 71% | 73.4 | 4.6% | 0.17 |
+| human maps | 51% | 31.3 | 4.9% | — |
 
-On the Kobaryo Oni, 0.3 gave 28–31% quarter-beat gaps on each of six seeds (0: 16–32%) and 42 runs of 5+ instead of
-16; 0.6 gave 42%. The site offers fewer (−0.6), the model's own (0), more (0.3) and many more (0.6).
+On the Kobaryo Oni, mean of six seeds:
+
+| `--bursts` | quarter-beat gaps (by seed) | half-beat gaps | 1/4 runs of 5+ | finishers |
+|---|---|---|---|---|
+| −0.6 | 15.8% (12–20%) | 72.6% | 12 | 9.5% |
+| 0 | 21.4% (16–32%) | 64.2% | 16 | 9.5% |
+| 0.3 | 29.9% (28–31%) | 38.4% | 42 | 9.5% |
+| 0.6 | 41.8% (25–50%) | 16.8% | 69 | 9.5% |
+| Hivie's map | 33.7% | 52.1% | | 1.9% |
+
+Each seed keeps its own share of finishers at every setting. That the model gives this song five times Hivie's share
+is its own doing, with or without bursts.
 
 Making a note a quarter beat after the last one likelier *while* decoding was tried first. Over the corpus it moved the
 share (44% at ¼× the odds, 61% at 4×), but on one song the seed mattered more than the setting: each decode settles
